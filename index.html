@@ -45,6 +45,7 @@
 </header>
 <main>
   <div id="list">
+    <div id="self"></div>
     <div id="managed"></div>
     <h3 class="sect">Other node processes <button onclick="refreshExt()">Refresh</button></h3>
     <div id="ext"><div class="empty">Loading…</div></div>
@@ -61,6 +62,7 @@
 <dialog id="dlg">
   <form method="dialog" onsubmit="return submitEdit(event)">
     <h3 id="dlgtitle" style="margin:0">Add process</h3>
+    <p id="dlgnote" class="meta" hidden></p>
     <label for="f-nick">Nickname</label>
     <input id="f-nick" placeholder="e.g. Frontend dev server">
     <label for="f-cwd">Project folder (full path)</label>
@@ -77,7 +79,7 @@
 <script>
 const f = id => document.getElementById(id);
 const dlg = f('dlg');
-let procs = [], sel = null, editing = null;
+let procs = [], ext = [], self = null, sel = null, editing = null, adopting = null;
 
 const api = (url, body) => fetch(url, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined).then(r => r.json());
 const act = (id, action, body = {}) => api(`/api/procs/${id}/${action}`, body).then(refresh);
@@ -106,9 +108,26 @@ function render() {
     </div>`).join('');
 }
 
+function renderSelf() {
+  f('self').innerHTML = !self ? '' : `
+    <div class="proc ext">
+      <div class="name"><span class="dot on"></span>lazy npm manager (this app)</div>
+      <div class="meta">running · pid ${self.pid} · up ${uptime(self.startedAt)}</div>
+      <div class="meta">list saved in ${esc(self.store)}</div>
+      <div class="btns"><button onclick="shutdownManager()">Shut down manager</button></div>
+    </div>`;
+}
+
+async function shutdownManager() {
+  if (!confirm('Shut down the manager? All processes it started will be stopped too.')) return;
+  await api('/api/shutdown', {}).catch(() => {});
+  document.body.innerHTML = '<p class="empty">Manager stopped. Run <code>npm start</code> to open it again.</p>';
+}
+
 async function refresh() {
   procs = await api('/api/procs');
   render();
+  renderSelf();
   const p = procs.find(p => p.id === sel);
   if (!p) { sel = null; f('logtitle').textContent = 'Select a process to see its output'; f('log').textContent = ''; return; }
   f('logtitle').textContent = p.nickname;
@@ -130,10 +149,13 @@ async function loadScripts() {
   f('f-script').innerHTML = scripts.length ? '<option value="">(pick a script)</option>' + scripts.map(s => `<option>${esc(s)}</option>`).join('') : '<option value="">(no package.json scripts found)</option>';
 }
 
-function openEdit(id) {
+function openEdit(id, adopt) {
   editing = id || null;
-  const p = procs.find(p => p.id === id) || {};
-  f('dlgtitle').textContent = id ? 'Edit process' : 'Add process';
+  adopting = adopt || null;
+  const p = adopt || procs.find(p => p.id === id) || {};
+  f('dlgtitle').textContent = adopt ? `Make pid ${adopt.pid} managed` : id ? 'Edit process' : 'Add process';
+  f('dlgnote').hidden = !adopt;
+  f('dlgnote').textContent = "Its output so far can't be captured, so saving stops it and starts the same command under the manager. Check the folder: it is a guess.";
   f('f-nick').value = p.nickname || ''; f('f-cwd').value = p.cwd || ''; f('f-cmd').value = p.command || ''; f('f-auto').checked = !!p.autostart;
   loadScripts();
   dlg.showModal();
@@ -142,29 +164,30 @@ function openEdit(id) {
 async function submitEdit(e) {
   e.preventDefault();
   const body = { nickname: f('f-nick').value.trim(), cwd: f('f-cwd').value.trim(), command: f('f-cmd').value.trim(), autostart: f('f-auto').checked };
-  if (editing) await api(`/api/procs/${editing}/update`, body);
-  else { const p = await api('/api/procs', body); await api(`/api/procs/${p.id}/update`, { autostart: body.autostart }); sel = p.id; }
+  if (adopting) body.adoptPid = adopting.pid;
+  const r = await api(editing ? `/api/procs/${editing}/update` : '/api/procs', body);
+  if (r.error) return alert(r.error);
+  if (!editing) sel = r.id;
   dlg.close();
   refresh();
+  if (adopting) refreshExt();
 }
 
-// '"C:\Program Files\nodejs\node.exe" "...\npm-cli.js" run dev' -> 'npm run dev'
-const short = cmd => cmd
-  .replace(/^("[^"]*node(\.exe)?"|\S*node(\.exe)?)\s+/i, 'node ')
-  .replace(/^node ("[^"]*(npm|npx)-cli\.js"|\S*(npm|npx)-cli\.js)/i, (m, a, b, c) => b || c)
-  .replace(/\s+/g, ' ').trim();
-
 async function refreshExt() {
-  const ext = await api('/api/external');
+  ext = await api('/api/external');
   f('ext').innerHTML = ext.length ? ext.map(p => `
     <div class="proc ext">
       <div class="name"><span class="dot on"></span>pid ${p.pid}</div>
-      <div class="meta">${esc(short(p.cmd))}</div>
-      ${p.children.map(c => `<div class="meta">↳ ${esc(short(c))}</div>`).join('')}
-      <div class="btns"><button onclick="if (confirm('Kill pid ${p.pid} and its children?')) api('/api/external/${p.pid}/kill', {}).then(() => setTimeout(refreshExt, 500))">Kill</button></div>
+      <div class="meta">${esc(p.command)}</div>
+      ${p.children.map(c => `<div class="meta">↳ ${esc(c)}</div>`).join('')}
+      <div class="btns">
+        <button onclick="openEdit(null, ext.find(e => e.pid === ${p.pid}))">Make managed</button>
+        <button onclick="if (confirm('Kill pid ${p.pid} and its children?')) api('/api/external/${p.pid}/kill', {}).then(refreshExt)">Kill</button>
+      </div>
     </div>`).join('') : '<div class="empty">No other node processes running.</div>';
 }
 
+api('/api/self').then(s => { self = s; renderSelf(); });
 refresh();
 refreshExt();
 setInterval(refresh, 1000);

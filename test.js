@@ -3,19 +3,32 @@ const assert = require('assert');
 const os = require('os');
 const path = require('path');
 process.env.LAZYNPM_STORE = path.join(os.tmpdir(), `lazynpm-test-${process.pid}.json`);
-const { createServer, externalNode, procs, stop } = require('./server');
+const { createServer, externalNode, short, guessCwd, procs, stop } = require('./server');
 const { spawn } = require('child_process');
 
-// Filtering: manager (1) and anything under a managed shell (10) are hidden; non-node processes too.
+// Filtering: manager (1), its `npm start` wrapper (0 -> 2 -> 3 -> 1), and anything under a managed shell (10)
+// are hidden; the terminal (4) above the wrapper and its other children (40) are not; non-node processes neither.
 assert.deepEqual(externalNode([
-  { pid: 1, ppid: 0, name: 'node.exe', cmd: 'manager' },
+  { pid: 4, ppid: 0, name: 'bash.exe', cmd: 'terminal' },
+  { pid: 40, ppid: 4, name: 'node', cmd: 'other thing in same terminal' },
+  { pid: 2, ppid: 4, name: 'node.exe', cmd: 'npm start' },
+  { pid: 3, ppid: 2, name: 'cmd.exe', cmd: 'shell' },
+  { pid: 1, ppid: 3, name: 'node.exe', cmd: 'manager' },
   { pid: 10, ppid: 1, name: 'cmd.exe', cmd: 'npm run dev' },
   { pid: 11, ppid: 10, name: 'node.exe', cmd: 'vite' },
   { pid: 20, ppid: 0, name: 'node', cmd: 'other app' },
   { pid: 21, ppid: 20, name: 'cmd.exe', cmd: 'shell' },
   { pid: 22, ppid: 21, name: 'node', cmd: 'child of other app (hidden, killed with its parent)' },
   { pid: 30, ppid: 0, name: 'chrome.exe', cmd: 'chrome' },
-], new Set([1, 10])), [{ pid: 20, cmd: 'other app', children: ['child of other app (hidden, killed with its parent)'] }]);
+], new Set([1, 10]), 1).map(p => p.pid), [40, 20]);
+
+assert.equal(short(String.raw`"C:\Program Files\nodejs\node.exe" "C:\Program Files\nodejs/node_modules/npm/bin/npm-cli.js" run dev`), 'npm run dev');
+assert.equal(short(String.raw`"C:\Program Files\nodejs\\node.exe"  "C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js" "@playwright/mcp@latest"`), 'npx "@playwright/mcp@latest"');
+assert.equal(short('/usr/bin/node /usr/lib/node_modules/npm/bin/npm-cli.js start'), 'npm start');
+assert.equal(short('node server.js'), 'node server.js');
+assert.equal(guessCwd(-1, ['npm run dev', String.raw`"node" "E:\hobby\app\node_modules\.bin\..\vite\bin\vite.js"`]), String.raw`E:\hobby\app`);
+assert.equal(guessCwd(-1, ['node server.js']), '');
+assert.equal(guessCwd(-1, [String.raw`"C:\Program Files\nodejs\node.exe" "C:\Program Files\nodejs/node_modules/npm/bin/npm-cli.js" run dev`, 'node tick.js']), '', "npm's own path is not the project");
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -56,6 +69,18 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(1000);
   assert.throws(() => process.kill(outsiderPid, 0), 'outside process killed');
   assert.equal((await fetch(base + '/api/external/4/kill', { method: 'POST' })).status, 404, 'arbitrary pid refused');
+
+  // Adopt: a bad folder is refused without killing anything; a good one replaces the outside copy with a managed one.
+  const outsider2 = await new Promise(r => { const l = spawn(process.execPath, ['-e', launcher]); l.stdout.on('data', d => r(+d)); });
+  await sleep(300);
+  const cmd = (await get('/api/external')).find(e => e.pid === outsider2).command;
+  assert.ok((await post('/api/procs', { cwd: path.join(os.tmpdir(), 'lazynpm-missing-folder'), command: cmd, adoptPid: outsider2 })).error);
+  process.kill(outsider2, 0); // still alive
+  const adopted = await post('/api/procs', { cwd: __dirname, command: cmd, adoptPid: outsider2, nickname: 'adopted' });
+  assert.ok(adopted.running, 'adopted process runs under the manager');
+  assert.throws(() => process.kill(outsider2, 0), 'outside copy stopped');
+  assert.ok((await post('/api/procs', { cwd: __dirname, command: cmd, adoptPid: 4 })).error, 'arbitrary pid not adoptable');
+  await post(`/api/procs/${adopted.id}/remove`);
 
   await post(`/api/procs/${p.id}/remove`);
   assert.equal((await get('/api/procs')).length, 0);

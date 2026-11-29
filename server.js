@@ -75,25 +75,66 @@ function listAll() {
   });
 }
 
-// Node processes that are not this manager and not descended from something it started.
-function externalNode(all, ownPids) {
-  const parent = new Map(all.map(p => [p.pid, p.ppid]));
+const isNode = name => /^node(\.exe)?$/i.test(name);
+
+// '"C:\Program Files\nodejs\node.exe" "...\npm-cli.js" run dev' -> 'npm run dev'
+const short = cmd => cmd
+  .replace(/^("[^"]*node(\.exe)?"|\S*node(\.exe)?)\s+/i, 'node ')
+  .replace(/^node ("[^"]*(npm|npx)-cli\.js"|\S*(npm|npx)-cli\.js)/i, (m, a, b, c) => b || c)
+  .replace(/\s+/g, ' ').trim();
+
+// shortcut: Windows has no cheap way to read another process's cwd, so guess the project folder
+// from the first node_modules path in its command lines; the user confirms it in the dialog.
+function guessCwd(pid, cmds) {
+  try { return fs.readlinkSync(`/proc/${pid}/cwd`); } catch {}
+  // short() first, so node's/npm's own install paths aren't mistaken for the project; skip npx's cache too.
+  for (const c of cmds.map(short)) { const m = c.match(/"?([A-Za-z]:\\[^"]*?|\/[^"\s]*?)[\\/]node_modules[\\/]/); if (m && !/_npx/.test(m[1])) return m[1]; }
+  return '';
+}
+
+// Node processes that are not this manager (or its npm wrapper) and not descended from something it started.
+function externalNode(all, ownPids, selfPid) {
+  const byPid = new Map(all.map(p => [p.pid, p]));
+  const parent = pid => byPid.get(pid)?.ppid;
   const under = (pid, set) => {
-    for (let i = 0; pid && i < 64; i++, pid = parent.get(pid)) if (set.has(pid)) return true; // i<64 guards against pid-reuse cycles
+    for (let i = 0; pid && i < 64; i++, pid = parent(pid)) if (set.has(pid)) return true; // i<64 guards against pid-reuse cycles
     return false;
   };
-  const nodes = all.filter(p => /^node(\.exe)?$/i.test(p.name) && !under(p.pid, ownPids));
+  // `npm start` runs node(npm) -> shell -> node(manager): hide those node ancestors, but walk through shells
+  // without hiding them, since a terminal shell's other children aren't ours.
+  const own = new Set(ownPids);
+  for (let pid = parent(selfPid), i = 0; byPid.has(pid) && i < 8; pid = parent(pid), i++) {
+    const p = byPid.get(pid);
+    if (isNode(p.name)) own.add(pid);
+    else if (!/^(cmd\.exe|sh|bash|dash|zsh)$/i.test(p.name)) break;
+  }
+  const nodes = all.filter(p => isNode(p.name) && !under(p.pid, own));
   // Show only the top of each tree (e.g. `npm run dev`, not also its vite child); killing it takes the tree.
   const nodePids = new Set(nodes.map(p => p.pid));
-  return nodes.filter(p => !under(parent.get(p.pid), nodePids)).map(({ pid, cmd }) => ({
-    pid, cmd, children: nodes.filter(c => c.pid !== pid && under(c.pid, new Set([pid]))).map(c => c.cmd),
-  }));
+  return nodes.filter(p => !under(parent(p.pid), nodePids)).map(({ pid, cmd }) => {
+    const children = nodes.filter(c => c.pid !== pid && under(c.pid, new Set([pid]))).map(c => c.cmd);
+    return { pid, command: short(cmd), children: children.map(short), cwd: guessCwd(pid, [cmd, ...children]) };
+  });
 }
 
 async function external() {
   const own = new Set([process.pid, ...[...procs.values()].filter(p => p.child).map(p => p.child.pid)]);
-  return externalNode(await listAll(), own);
+  return externalNode(await listAll(), own, process.pid);
 }
+
+function killTree(pid) {
+  return new Promise(resolve => {
+    if (process.platform === 'win32') return exec(`taskkill /pid ${pid} /T /F`, () => resolve());
+    try { process.kill(pid, 'SIGTERM'); } catch { return resolve(); }
+    const t0 = Date.now();
+    const poll = setInterval(() => {
+      try { process.kill(pid, 0); if (Date.now() - t0 < 5000) return; } catch {}
+      clearInterval(poll); resolve();
+    }, 100);
+  });
+}
+
+const startedAt = Date.now();
 
 function view(p) {
   return { id: p.id, nickname: p.nickname, cwd: p.cwd, command: p.command, autostart: !!p.autostart,
@@ -119,6 +160,7 @@ async function handle(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/procs') return send(200, [...procs.values()].map(view));
 
   if (req.method === 'GET' && url.pathname === '/api/external') return send(200, await external());
+  if (req.method === 'GET' && url.pathname === '/api/self') return send(200, { pid: process.pid, startedAt, cwd: process.cwd(), store: STORE });
 
   if (req.method === 'GET' && url.pathname === '/api/scripts') {
     // List package.json scripts in a folder so the user can pick one instead of typing.
@@ -139,22 +181,30 @@ async function handle(req, res) {
   let body;
   try { body = await readBody(req); } catch { return send(400, { error: 'bad json' }); }
 
+  if (url.pathname === '/api/shutdown') { send(200, { ok: true }); return shutdown(); }
+
+  // Only ever kill pids currently in the external node list, never an arbitrary pid.
+  const isExternal = async pid => (await external()).some(p => p.pid === pid);
+
   if (url.pathname === '/api/procs') {
     if (!body.cwd || !body.command) return send(400, { error: 'cwd and command required' });
+    // Check before adopting, so we never kill an external process and then fail to restart it.
+    if (!fs.existsSync(body.cwd)) return send(400, { error: `folder not found: ${body.cwd}` });
+    const adoptPid = Number(body.adoptPid) || 0;
+    if (adoptPid && !(await isExternal(adoptPid))) return send(404, { error: 'not an external node process' });
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const p = { id, nickname: body.nickname || path.basename(body.cwd) + ': ' + body.command, cwd: path.resolve(body.cwd), command: body.command, autostart: false, log: [], child: null };
+    const p = { id, nickname: body.nickname || path.basename(body.cwd) + ': ' + body.command, cwd: path.resolve(body.cwd), command: body.command, autostart: !!body.autostart, log: [], child: null };
     procs.set(id, p);
     save();
+    // Adopt = stop the outside copy (freeing its port) and run the same command under the manager.
+    if (adoptPid) { await killTree(adoptPid); pushLog(p, `[lazynpm] adopted: stopped outside pid ${adoptPid}`); start(p); }
     return send(200, view(p));
   }
 
   const ext = url.pathname.match(/^\/api\/external\/(\d+)\/kill$/);
   if (ext) {
-    const pid = +ext[1];
-    // Only kill pids that are currently in the external node list, never an arbitrary pid.
-    if (!(await external()).some(p => p.pid === pid)) return send(404, { error: 'not an external node process' });
-    if (process.platform === 'win32') exec(`taskkill /pid ${pid} /T /F`);
-    else try { process.kill(pid, 'SIGTERM'); } catch {}
+    if (!(await isExternal(+ext[1]))) return send(404, { error: 'not an external node process' });
+    await killTree(+ext[1]);
     return send(200, { ok: true });
   }
 
@@ -201,4 +251,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { createServer, procs, stop, externalNode };
+module.exports = { createServer, procs, stop, externalNode, short, guessCwd };
