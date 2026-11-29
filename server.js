@@ -42,7 +42,8 @@ function start(p) {
   child.on('error', e => pushLog(p, `[lazynpm] ${e.message}`));
   child.on('exit', code => {
     pushLog(p, `[lazynpm] exited with code ${code}`);
-    if (p.child === child) { p.child = null; p.exitCode = code; }
+    // A user Stop isn't a crash (taskkill makes it exit 1 on Windows), so only record codes from exits on its own.
+    if (p.child === child) { p.child = null; p.exitCode = child.stoppedByUser ? null : code; }
   });
 }
 
@@ -51,6 +52,7 @@ function stop(p) {
   return new Promise(resolve => {
     const child = p.child;
     if (!child) return resolve();
+    child.stoppedByUser = true;
     child.once('exit', () => resolve());
     if (process.platform === 'win32') exec(`taskkill /pid ${child.pid} /T /F`);
     else try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }

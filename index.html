@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>lazy npm manager</title>
 <style>
-  /* Art deco in black and white. Status is shown by diamond shape/fill plus text, not color. */
-  :root { color-scheme: dark; --ink:#0b0b0b; --panel:#151515; --line:#f2f2f2; --line-dim:rgba(255,255,255,.3); --text:#ececec; --muted:#9a9a9a;
+  /* Art deco: black-and-white frame; color only where it carries information (status). */
+  :root { color-scheme: dark; --ink:#0b0b0b; --panel:#151515; --line:#f2f2f2; --line-dim:rgba(255,255,255,.3); --text:#ececec; --muted:#9a9a9a; --ok:#3fbf7f; --bad:#e5484d;
           --deco:'Century Gothic','Futura','Avenir Next','Josefin Sans','Trebuchet MS',sans-serif; }
   * { box-sizing:border-box; }
   input[type=checkbox] { accent-color:var(--line); }
@@ -30,8 +30,9 @@
   .proc .name { font-size:15px; letter-spacing:.08em; display:flex; align-items:center; gap:10px; color:var(--text); }
   .proc .meta { color:var(--muted); font-size:12px; word-break:break-all; margin-top:2px; }
   .dot { width:9px; height:9px; transform:rotate(45deg); border:1px solid var(--muted); flex:none; } /* diamond: hollow = stopped */
-  .dot.on { background:var(--line); border-color:var(--line); box-shadow:0 0 8px rgba(255,255,255,.7); } /* filled + glow = running */
-  .dot.err { border-color:var(--line); background:repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); } /* striped = crashed */
+  .dot.on { background:var(--ok); border-color:var(--ok); box-shadow:0 0 8px var(--ok); } /* green = running */
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .dot.err { background:var(--bad); border-color:var(--bad); box-shadow:0 0 8px var(--bad); } /* red = crashed */
   .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
   button { font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:5px 12px; border:1px solid var(--line); border-radius:0;
            background:transparent; color:var(--line); cursor:pointer; transition:background .15s, color .15s; }
@@ -123,7 +124,7 @@ function render() {
     <div class="proc ${p.id === sel ? 'sel' : ''}" onclick="select('${p.id}')">
       <div class="name"><span class="dot ${p.running ? 'on' : p.exitCode ? 'err' : ''}"></span>${esc(p.nickname)}</div>
       <div class="meta">${esc(p.command)} — ${esc(p.cwd)}</div>
-      <div class="meta">${p.running ? `running · pid ${p.pid} · up ${uptime(p.startedAt)}` : p.exitCode != null ? `stopped (exit ${p.exitCode})` : 'stopped'}${p.autostart ? ' · autostart' : ''}</div>
+      <div class="meta">${p.running ? `<span class="ok">running</span> · pid ${p.pid} · up ${uptime(p.startedAt)}` : p.exitCode ? `<span class="bad">crashed (exit ${p.exitCode})</span>` : p.exitCode === 0 ? 'finished (exit 0)' : 'stopped'}${p.autostart ? ' · autostart' : ''}</div>
       <div class="btns" onclick="event.stopPropagation()">
         ${p.running ? `<button onclick="act('${p.id}','stop')">Stop</button>` : `<button onclick="act('${p.id}','start')">Start</button>`}
         <button onclick="act('${p.id}','restart')">Restart</button>

@@ -50,7 +50,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   assert.ok(after.running && after.pid !== before, 'restart gives a new process');
 
   assert.equal((await post(`/api/procs/${p.id}/update`, { nickname: 'renamed' })).nickname, 'renamed');
-  assert.equal((await post(`/api/procs/${p.id}/stop`)).running, false);
+  const stopped = await post(`/api/procs/${p.id}/stop`);
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.exitCode, null, 'a user Stop is not reported as a crash');
+
+  const crasher = await post('/api/procs', { cwd: __dirname, command: 'node -e "process.exit(3)"' });
+  await post(`/api/procs/${crasher.id}/start`);
+  await sleep(1500);
+  assert.equal((await get('/api/procs')).find(x => x.id === crasher.id).exitCode, 3, 'a real crash keeps its exit code');
+  await post(`/api/procs/${crasher.id}/remove`);
 
   const evil = await fetch(base + `/api/procs/${p.id}/start`, { method: 'POST', headers: { Origin: 'http://evil.com' } });
   assert.equal(evil.status, 403, 'cross-site requests blocked');
