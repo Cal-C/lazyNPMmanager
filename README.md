@@ -1,0 +1,29 @@
+# lazy-npm-manager
+
+A tiny local GUI for your npm processes. No dependencies — just Node.
+
+- Add any command (`npm run dev`, `npm start`, ...) in any project folder; pick from that folder's `package.json` scripts
+- Start / Stop / Restart, or Start all / Stop all
+- Give each process a nickname
+- Live output (last 500 lines), with follow + clear
+- Autostart chosen processes when the manager launches
+- Stops the whole process tree (so `npm run dev` doesn't leave a stray server behind)
+
+## Run
+
+```sh
+git clone https://github.com/Cal-C/lazyNPMmanager
+cd lazyNPMmanager
+npm start
+```
+
+It opens http://localhost:4949. Use `PORT=5000` to change the port and `--no-open` to skip opening the browser.
+Your process list is saved to `~/.lazynpm.json`. Ctrl+C stops the manager and everything it started.
+
+The server only listens on 127.0.0.1 and rejects cross-site requests.
+
+## Test
+
+```sh
+npm test
+```

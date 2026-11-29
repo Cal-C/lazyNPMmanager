@@ -1,0 +1,14 @@
+{
+  "name": "lazy-npm-manager",
+  "version": "1.0.0",
+  "description": "Zero-dependency local GUI to start, stop, restart and nickname your npm processes",
+  "main": "server.js",
+  "bin": { "lazy-npm-manager": "server.js" },
+  "files": ["server.js", "index.html"],
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

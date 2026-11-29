@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lazy npm manager</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f6f4; --card:#fff; --fg:#222; --muted:#777; --line:#ddd; --ok:#1a7f37; --bad:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151515; --card:#1f1f1f; --fg:#e8e8e8; --muted:#999; --line:#333; --ok:#3fb950; --bad:#f85149; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:12px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  main { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; height:calc(100vh - 53px); }
+  #list { overflow:auto; border-right:1px solid var(--line); padding:10px; }
+  .proc { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; cursor:pointer; }
+  .proc.sel { outline:2px solid #4a8cff; }
+  .proc .name { font-weight:600; display:flex; align-items:center; gap:6px; }
+  .proc .meta { color:var(--muted); font-size:12px; word-break:break-all; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); flex:none; }
+  .dot.on { background:var(--ok); } .dot.err { background:var(--bad); }
+  .btns { display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; }
+  button { font:inherit; font-size:12px; padding:4px 10px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; }
+  button:hover { border-color:#4a8cff; }
+  button.primary { background:#4a8cff; color:#fff; border-color:#4a8cff; }
+  #logpane { display:flex; flex-direction:column; min-width:0; }
+  #logbar { padding:8px 12px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; }
+  #logbar span { flex:1; font-weight:600; }
+  #log { flex:1; margin:0; padding:12px; overflow:auto; font:12px/1.45 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+  dialog { border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg); width:min(520px, 92vw); }
+  dialog label { display:block; margin:10px 0 4px; font-size:12px; color:var(--muted); }
+  dialog input, dialog select { width:100%; padding:6px 8px; font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
+  .row { display:flex; gap:6px; justify-content:flex-end; margin-top:14px; }
+  .empty { color:var(--muted); padding:20px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>lazy npm manager</h1>
+  <button onclick="bulk('start')">Start all</button>
+  <button onclick="bulk('stop')">Stop all</button>
+  <button class="primary" onclick="openEdit()">+ Add process</button>
+</header>
+<main>
+  <div id="list"></div>
+  <div id="logpane">
+    <div id="logbar"><span id="logtitle">Select a process to see its output</span>
+      <label><input type="checkbox" id="follow" checked> follow</label>
+      <button onclick="sel && act(sel, 'clear')">Clear log</button>
+    </div>
+    <pre id="log"></pre>
+  </div>
+</main>
+
+<dialog id="dlg">
+  <form method="dialog" onsubmit="return submitEdit(event)">
+    <h3 id="dlgtitle" style="margin:0">Add process</h3>
+    <label for="f-nick">Nickname</label>
+    <input id="f-nick" placeholder="e.g. Frontend dev server">
+    <label for="f-cwd">Project folder (full path)</label>
+    <input id="f-cwd" required placeholder="C:\code\my-app" onchange="loadScripts()">
+    <label for="f-script">package.json scripts</label>
+    <select id="f-script" onchange="if (this.value) f('f-cmd').value = 'npm run ' + this.value"><option value="">(enter a folder first)</option></select>
+    <label for="f-cmd">Command</label>
+    <input id="f-cmd" required placeholder="npm run dev">
+    <label><input type="checkbox" id="f-auto" style="width:auto"> Start automatically when the manager launches</label>
+    <div class="row"><button type="button" onclick="dlg.close()">Cancel</button><button class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<script>
+const f = id => document.getElementById(id);
+const dlg = f('dlg');
+let procs = [], sel = null, editing = null;
+
+const api = (url, body) => fetch(url, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined).then(r => r.json());
+const act = (id, action, body = {}) => api(`/api/procs/${id}/${action}`, body).then(refresh);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function uptime(t) {
+  const s = Math.floor((Date.now() - t) / 1000);
+  return s < 60 ? s + 's' : s < 3600 ? Math.floor(s/60) + 'm' : Math.floor(s/3600) + 'h ' + Math.floor(s%3600/60) + 'm';
+}
+
+function render() {
+  const list = f('list');
+  if (!procs.length) { list.innerHTML = '<div class="empty">No processes yet. Click “+ Add process”.</div>'; return; }
+  list.innerHTML = procs.map(p => `
+    <div class="proc ${p.id === sel ? 'sel' : ''}" onclick="select('${p.id}')">
+      <div class="name"><span class="dot ${p.running ? 'on' : p.exitCode ? 'err' : ''}"></span>${esc(p.nickname)}</div>
+      <div class="meta">${esc(p.command)} — ${esc(p.cwd)}</div>
+      <div class="meta">${p.running ? `running · pid ${p.pid} · up ${uptime(p.startedAt)}` : p.exitCode != null ? `stopped (exit ${p.exitCode})` : 'stopped'}${p.autostart ? ' · autostart' : ''}</div>
+      <div class="btns" onclick="event.stopPropagation()">
+        ${p.running ? `<button onclick="act('${p.id}','stop')">Stop</button>` : `<button onclick="act('${p.id}','start')">Start</button>`}
+        <button onclick="act('${p.id}','restart')">Restart</button>
+        <button onclick="rename('${p.id}')">Rename</button>
+        <button onclick="openEdit('${p.id}')">Edit</button>
+        <button onclick="if (confirm('Remove “' + ${esc(JSON.stringify(p.nickname))} + '”? It will be stopped.')) act('${p.id}','remove')">Remove</button>
+      </div>
+    </div>`).join('');
+}
+
+async function refresh() {
+  procs = await api('/api/procs');
+  render();
+  const p = procs.find(p => p.id === sel);
+  if (!p) { sel = null; f('logtitle').textContent = 'Select a process to see its output'; f('log').textContent = ''; return; }
+  f('logtitle').textContent = p.nickname;
+  const log = f('log'), lines = await api(`/api/procs/${sel}/log`);
+  log.textContent = lines.join('\n');
+  if (f('follow').checked) log.scrollTop = log.scrollHeight;
+}
+
+function select(id) { sel = id; refresh(); }
+function rename(id) {
+  const p = procs.find(p => p.id === id);
+  const name = prompt('Nickname', p.nickname);
+  if (name && name.trim()) act(id, 'update', { nickname: name });
+}
+function bulk(action) { Promise.all(procs.map(p => api(`/api/procs/${p.id}/${action}`, {}))).then(refresh); }
+
+async function loadScripts() {
+  const scripts = await api('/api/scripts?cwd=' + encodeURIComponent(f('f-cwd').value));
+  f('f-script').innerHTML = scripts.length ? '<option value="">(pick a script)</option>' + scripts.map(s => `<option>${esc(s)}</option>`).join('') : '<option value="">(no package.json scripts found)</option>';
+}
+
+function openEdit(id) {
+  editing = id || null;
+  const p = procs.find(p => p.id === id) || {};
+  f('dlgtitle').textContent = id ? 'Edit process' : 'Add process';
+  f('f-nick').value = p.nickname || ''; f('f-cwd').value = p.cwd || ''; f('f-cmd').value = p.command || ''; f('f-auto').checked = !!p.autostart;
+  loadScripts();
+  dlg.showModal();
+}
+
+async function submitEdit(e) {
+  e.preventDefault();
+  const body = { nickname: f('f-nick').value.trim(), cwd: f('f-cwd').value.trim(), command: f('f-cmd').value.trim(), autostart: f('f-auto').checked };
+  if (editing) await api(`/api/procs/${editing}/update`, body);
+  else { const p = await api('/api/procs', body); await api(`/api/procs/${p.id}/update`, { autostart: body.autostart }); sel = p.id; }
+  dlg.close();
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
