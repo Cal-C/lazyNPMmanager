@@ -31,6 +31,8 @@
   dialog label { display:block; margin:10px 0 4px; font-size:12px; color:var(--muted); }
   dialog input, dialog select { width:100%; padding:6px 8px; font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
   .row { display:flex; gap:6px; justify-content:flex-end; margin-top:14px; }
+  .sect { font-size:13px; color:var(--muted); margin:18px 2px 8px; display:flex; justify-content:space-between; align-items:center; }
+  .proc.ext { cursor:default; }
   .empty { color:var(--muted); padding:20px; text-align:center; }
 </style>
 </head>
@@ -42,7 +44,11 @@
   <button class="primary" onclick="openEdit()">+ Add process</button>
 </header>
 <main>
-  <div id="list"></div>
+  <div id="list">
+    <div id="managed"></div>
+    <h3 class="sect">Other node processes <button onclick="refreshExt()">Refresh</button></h3>
+    <div id="ext"><div class="empty">Loading…</div></div>
+  </div>
   <div id="logpane">
     <div id="logbar"><span id="logtitle">Select a process to see its output</span>
       <label><input type="checkbox" id="follow" checked> follow</label>
@@ -83,7 +89,7 @@ function uptime(t) {
 }
 
 function render() {
-  const list = f('list');
+  const list = f('managed');
   if (!procs.length) { list.innerHTML = '<div class="empty">No processes yet. Click “+ Add process”.</div>'; return; }
   list.innerHTML = procs.map(p => `
     <div class="proc ${p.id === sel ? 'sel' : ''}" onclick="select('${p.id}')">
@@ -142,8 +148,27 @@ async function submitEdit(e) {
   refresh();
 }
 
+// '"C:\Program Files\nodejs\node.exe" "...\npm-cli.js" run dev' -> 'npm run dev'
+const short = cmd => cmd
+  .replace(/^("[^"]*node(\.exe)?"|\S*node(\.exe)?)\s+/i, 'node ')
+  .replace(/^node ("[^"]*(npm|npx)-cli\.js"|\S*(npm|npx)-cli\.js)/i, (m, a, b, c) => b || c)
+  .replace(/\s+/g, ' ').trim();
+
+async function refreshExt() {
+  const ext = await api('/api/external');
+  f('ext').innerHTML = ext.length ? ext.map(p => `
+    <div class="proc ext">
+      <div class="name"><span class="dot on"></span>pid ${p.pid}</div>
+      <div class="meta">${esc(short(p.cmd))}</div>
+      ${p.children.map(c => `<div class="meta">↳ ${esc(short(c))}</div>`).join('')}
+      <div class="btns"><button onclick="if (confirm('Kill pid ${p.pid} and its children?')) api('/api/external/${p.pid}/kill', {}).then(() => setTimeout(refreshExt, 500))">Kill</button></div>
+    </div>`).join('') : '<div class="empty">No other node processes running.</div>';
+}
+
 refresh();
+refreshExt();
 setInterval(refresh, 1000);
+setInterval(refreshExt, 5000); // slower: listing all OS processes takes ~1s on Windows
 </script>
 </body>
 </html>

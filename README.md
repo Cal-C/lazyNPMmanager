@@ -7,6 +7,7 @@ A tiny local GUI for your npm processes. No dependencies — just Node.
 - Give each process a nickname
 - Live output (last 500 lines), with follow + clear
 - Autostart chosen processes when the manager launches
+- See every other node/npm process running on your machine (ones the manager didn't start), with what it spawned, and kill it
 - Stops the whole process tree (so `npm run dev` doesn't leave a stray server behind)
 
 ## Run

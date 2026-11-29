@@ -58,6 +58,43 @@ function stop(p) {
   });
 }
 
+// All processes as [{ pid, ppid, name, cmd }].
+function listAll() {
+  return new Promise(resolve => {
+    const cmd = process.platform === 'win32'
+      ? 'powershell -NoProfile -Command "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress"'
+      : 'ps -A -o pid=,ppid=,args=';
+    exec(cmd, { maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, out) => {
+      if (err) return resolve([]);
+      if (process.platform === 'win32') {
+        return resolve([].concat(JSON.parse(out || '[]')).map(p => ({ pid: p.ProcessId, ppid: p.ParentProcessId, name: p.Name || '', cmd: p.CommandLine || '' })));
+      }
+      resolve(out.split('\n').map(l => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
+        .map(([, pid, ppid, cmd]) => ({ pid: +pid, ppid: +ppid, name: path.basename(cmd.split(' ')[0]), cmd })));
+    });
+  });
+}
+
+// Node processes that are not this manager and not descended from something it started.
+function externalNode(all, ownPids) {
+  const parent = new Map(all.map(p => [p.pid, p.ppid]));
+  const under = (pid, set) => {
+    for (let i = 0; pid && i < 64; i++, pid = parent.get(pid)) if (set.has(pid)) return true; // i<64 guards against pid-reuse cycles
+    return false;
+  };
+  const nodes = all.filter(p => /^node(\.exe)?$/i.test(p.name) && !under(p.pid, ownPids));
+  // Show only the top of each tree (e.g. `npm run dev`, not also its vite child); killing it takes the tree.
+  const nodePids = new Set(nodes.map(p => p.pid));
+  return nodes.filter(p => !under(parent.get(p.pid), nodePids)).map(({ pid, cmd }) => ({
+    pid, cmd, children: nodes.filter(c => c.pid !== pid && under(c.pid, new Set([pid]))).map(c => c.cmd),
+  }));
+}
+
+async function external() {
+  const own = new Set([process.pid, ...[...procs.values()].filter(p => p.child).map(p => p.child.pid)]);
+  return externalNode(await listAll(), own);
+}
+
 function view(p) {
   return { id: p.id, nickname: p.nickname, cwd: p.cwd, command: p.command, autostart: !!p.autostart,
     running: !!p.child, pid: p.child?.pid, startedAt: p.startedAt, exitCode: p.exitCode };
@@ -80,6 +117,8 @@ async function handle(req, res) {
     return fs.createReadStream(path.join(__dirname, 'index.html')).pipe(res);
   }
   if (req.method === 'GET' && url.pathname === '/api/procs') return send(200, [...procs.values()].map(view));
+
+  if (req.method === 'GET' && url.pathname === '/api/external') return send(200, await external());
 
   if (req.method === 'GET' && url.pathname === '/api/scripts') {
     // List package.json scripts in a folder so the user can pick one instead of typing.
@@ -107,6 +146,16 @@ async function handle(req, res) {
     procs.set(id, p);
     save();
     return send(200, view(p));
+  }
+
+  const ext = url.pathname.match(/^\/api\/external\/(\d+)\/kill$/);
+  if (ext) {
+    const pid = +ext[1];
+    // Only kill pids that are currently in the external node list, never an arbitrary pid.
+    if (!(await external()).some(p => p.pid === pid)) return send(404, { error: 'not an external node process' });
+    if (process.platform === 'win32') exec(`taskkill /pid ${pid} /T /F`);
+    else try { process.kill(pid, 'SIGTERM'); } catch {}
+    return send(200, { ok: true });
   }
 
   const m = url.pathname.match(/^\/api\/procs\/([^/]+)\/(\w+)$/);
@@ -152,4 +201,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { createServer, procs, stop };
+module.exports = { createServer, procs, stop, externalNode };
