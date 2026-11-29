@@ -57,7 +57,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // A node process started outside the manager shows up and can be killed; managed ones don't show.
   // Launched via a middle process that exits, so it isn't a descendant of this test (= the manager).
-  const launcher = `const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});c.unref();console.log(c.pid)`;
+  // The outsider runs a script file, not `node -e ...`: its recorded command line has no quotes, and adopting
+  // re-runs it through a shell, where `>` in `()=>{}` would redirect into a stray file.
+  const keepalive = path.join(os.tmpdir(), 'lazynpm-keepalive.js');
+  require('fs').writeFileSync(keepalive, 'setInterval(() => {}, 1000);');
+  const launcher = `const c=require('child_process').spawn(process.execPath,[${JSON.stringify(keepalive)}],{detached:true,stdio:'ignore'});c.unref();console.log(c.pid)`;
   const outsiderPid = await new Promise(r => { const l = spawn(process.execPath, ['-e', launcher]); l.stdout.on('data', d => r(+d)); });
   await post(`/api/procs/${p.id}/start`);
   await sleep(800);
