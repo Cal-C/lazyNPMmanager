@@ -182,6 +182,7 @@ async function handle(req, res) {
   try { body = await readBody(req); } catch { return send(400, { error: 'bad json' }); }
 
   if (url.pathname === '/api/shutdown') { send(200, { ok: true }); return shutdown(); }
+  if (url.pathname === '/api/restart') { send(200, { ok: true }); return restartSelf(); }
 
   // Only ever kill pids currently in the external node list, never an arbitrary pid.
   const isExternal = async pid => (await external()).some(p => p.pid === pid);
@@ -235,13 +236,38 @@ async function shutdown() {
   process.exit(0);
 }
 
+let mainServer = null;
+
+// Restart = launch a fresh copy (so code changes are picked up) that resumes what was running, then exit.
+// The new copy runs in the background, detached from any terminal the old one was started from.
+async function restartSelf() {
+  const running = [...procs.values()].filter(p => p.child).map(p => p.id);
+  await Promise.all([...procs.values()].map(stop));
+  if (mainServer) await new Promise(r => { mainServer.close(r); mainServer.closeAllConnections(); });
+  const args = process.argv.slice(2).filter(a => a !== '--no-open');
+  spawn(process.execPath, [__filename, ...args, '--no-open'], {
+    cwd: process.cwd(), detached: true, stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, LAZYNPM_RESUME: running.join(',') },
+  }).unref();
+  process.exit(0);
+}
+
 if (require.main === module) {
   load();
+  const resume = new Set((process.env.LAZYNPM_RESUME || '').split(',').filter(Boolean));
+  delete process.env.LAZYNPM_RESUME; // don't leak into managed processes' env
   const port = Number(process.env.PORT) || 4949;
-  createServer().listen(port, '127.0.0.1', () => {
+  mainServer = createServer();
+  let tries = 0;
+  // After a restart the old copy may still be releasing the port for a moment.
+  mainServer.on('error', e => {
+    if (e.code !== 'EADDRINUSE' || ++tries > 20) throw e;
+    setTimeout(() => mainServer.listen(port, '127.0.0.1'), 250);
+  });
+  mainServer.listen(port, '127.0.0.1', () => {
     const url = `http://localhost:${port}`;
     console.log(`lazy-npm-manager running at ${url}  (Ctrl+C stops it and all managed processes)`);
-    for (const p of procs.values()) if (p.autostart) start(p);
+    for (const p of procs.values()) if (p.autostart || resume.has(p.id)) start(p);
     if (!process.argv.includes('--no-open')) {
       const opener = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open ${url}` : `xdg-open ${url}`;
       exec(opener);

@@ -84,9 +84,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   await post(`/api/procs/${p.id}/remove`);
   assert.equal((await get('/api/procs')).length, 0);
+  server.close();
+
+  // Restart: a real manager process replaces itself with a new one that resumes what was running.
+  const rport = 20000 + Math.floor(Math.random() * 20000);
+  const rbase = `http://127.0.0.1:${rport}`;
+  spawn(process.execPath, [path.join(__dirname, 'server.js'), '--no-open'], { env: { ...process.env, PORT: rport }, stdio: 'ignore' });
+  const rget = async u => { for (let i = 0; i < 60; i++) { try { return await (await fetch(rbase + u)).json(); } catch { await sleep(250); } } throw new Error('manager did not come up'); };
+  const rpost = (u, b = {}) => fetch(rbase + u, { method: 'POST', body: JSON.stringify(b) }).then(r => r.json());
+  const oldSelf = await rget('/api/self');
+  const rp = await rpost('/api/procs', { cwd: __dirname, command: 'node -e "setInterval(()=>{}, 1000)"' });
+  await rpost(`/api/procs/${rp.id}/start`);
+  await rpost('/api/restart').catch(() => {});
+  let newSelf;
+  for (let i = 0; i < 60; i++) { newSelf = await rget('/api/self').catch(() => null); if (newSelf && newSelf.pid !== oldSelf.pid) break; await sleep(250); }
+  assert.notEqual(newSelf.pid, oldSelf.pid, 'new manager process after restart');
+  assert.ok((await rget('/api/procs')).find(x => x.id === rp.id).running, 'running process resumed after restart');
+  await rpost('/api/shutdown').catch(() => {});
+
   require('fs').rmSync(process.env.LAZYNPM_STORE, { force: true });
   console.log('all checks passed');
-  server.close();
 })().catch(async e => {
   console.error(e);
   await Promise.all([...procs.values()].map(stop)); // don't leave test processes running on failure

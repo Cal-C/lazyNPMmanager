@@ -5,35 +5,57 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>lazy npm manager</title>
 <style>
-  :root { color-scheme: light dark; --bg:#f6f6f4; --card:#fff; --fg:#222; --muted:#777; --line:#ddd; --ok:#1a7f37; --bad:#c0392b; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#151515; --card:#1f1f1f; --fg:#e8e8e8; --muted:#999; --line:#333; --ok:#3fb950; --bad:#f85149; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
-  header { padding:12px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; }
-  header h1 { font-size:16px; margin:0; flex:1; }
-  main { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; height:calc(100vh - 53px); }
-  #list { overflow:auto; border-right:1px solid var(--line); padding:10px; }
-  .proc { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; cursor:pointer; }
-  .proc.sel { outline:2px solid #4a8cff; }
-  .proc .name { font-weight:600; display:flex; align-items:center; gap:6px; }
-  .proc .meta { color:var(--muted); font-size:12px; word-break:break-all; }
-  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); flex:none; }
-  .dot.on { background:var(--ok); } .dot.err { background:var(--bad); }
-  .btns { display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; }
-  button { font:inherit; font-size:12px; padding:4px 10px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; }
-  button:hover { border-color:#4a8cff; }
-  button.primary { background:#4a8cff; color:#fff; border-color:#4a8cff; }
-  #logpane { display:flex; flex-direction:column; min-width:0; }
-  #logbar { padding:8px 12px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; }
-  #logbar span { flex:1; font-weight:600; }
-  #log { flex:1; margin:0; padding:12px; overflow:auto; font:12px/1.45 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
-  dialog { border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg); width:min(520px, 92vw); }
-  dialog label { display:block; margin:10px 0 4px; font-size:12px; color:var(--muted); }
-  dialog input, dialog select { width:100%; padding:6px 8px; font:inherit; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
-  .row { display:flex; gap:6px; justify-content:flex-end; margin-top:14px; }
-  .sect { font-size:13px; color:var(--muted); margin:18px 2px 8px; display:flex; justify-content:space-between; align-items:center; }
+  /* Art deco: ink black, gold leaf, champagne text, emerald/ruby status. */
+  :root { color-scheme: dark; --ink:#0d0e12; --panel:#15171e; --gold:#d4af37; --gold-dim:rgba(212,175,55,.35); --cream:#efe6d2; --muted:#a39878; --ok:#3fae8c; --bad:#d0556a;
+          --deco:'Century Gothic','Futura','Avenir Next','Josefin Sans','Trebuchet MS',sans-serif; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 var(--deco); color:var(--cream); background:var(--ink);
+         /* fan-scale pattern */
+         background-image: radial-gradient(circle at 50% 100%, transparent 54%, rgba(212,175,55,.07) 56%, transparent 58%, transparent 70%, rgba(212,175,55,.05) 72%, transparent 74%);
+         background-size:48px 24px; }
+  header { position:relative; padding:18px 24px; display:flex; gap:10px; align-items:center; border-bottom:4px double var(--gold); overflow:hidden;
+           background: repeating-conic-gradient(from -90deg at 50% 130%, rgba(212,175,55,.13) 0 4deg, transparent 4deg 10deg), var(--ink); }
+  header h1 { flex:1; margin:0; font-size:22px; font-weight:400; letter-spacing:.32em; text-transform:uppercase; color:var(--gold); text-shadow:0 0 18px rgba(212,175,55,.35); }
+  header h1::before, header h1::after { content:'◆'; font-size:11px; vertical-align:middle; margin:0 .9em; opacity:.8; }
+  main { display:grid; grid-template-columns:minmax(330px, 440px) 1fr; height:calc(100vh - 70px); }
+  #list { overflow:auto; padding:14px; border-right:4px double var(--gold-dim); }
+  .proc { position:relative; background:linear-gradient(180deg, #1a1c24, var(--panel)); border:1px solid var(--gold); outline:1px solid var(--gold-dim); outline-offset:-6px;
+          padding:14px 16px; margin-bottom:12px; cursor:pointer; transition:box-shadow .2s; }
+  .proc::before, .proc::after { content:''; position:absolute; top:-5px; width:9px; height:9px; background:var(--gold); transform:rotate(45deg); }
+  .proc::before { left:-5px; } .proc::after { right:-5px; }
+  .proc:hover { box-shadow:0 0 0 1px var(--gold-dim), 0 6px 24px rgba(0,0,0,.5); }
+  .proc.sel { box-shadow:0 0 0 2px var(--gold), 0 0 26px rgba(212,175,55,.3); }
+  .proc.self { border-style:double; border-width:3px; }
+  .proc .name { font-size:15px; letter-spacing:.08em; display:flex; align-items:center; gap:10px; color:var(--cream); }
+  .proc .meta { color:var(--muted); font-size:12px; word-break:break-all; margin-top:2px; }
+  .dot { width:9px; height:9px; transform:rotate(45deg); background:#555; flex:none; } /* diamond */
+  .dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); } .dot.err { background:var(--bad); box-shadow:0 0 8px var(--bad); }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+  button { font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:5px 12px; border:1px solid var(--gold); border-radius:0;
+           background:transparent; color:var(--gold); cursor:pointer; transition:background .15s, color .15s; }
+  button:hover, button:focus-visible { background:var(--gold); color:var(--ink); outline:none; }
+  button.primary { background:var(--gold); color:var(--ink); }
+  button.primary:hover { background:#f0cd5a; }
+  #logpane { display:flex; flex-direction:column; min-width:0; padding:14px; }
+  #logbar { padding:0 4px 10px; display:flex; gap:10px; align-items:center; }
+  #logbar span { flex:1; font-size:15px; letter-spacing:.18em; text-transform:uppercase; color:var(--gold); }
+  #logbar label { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
+  #log { flex:1; margin:0; padding:16px; overflow:auto; background:rgba(0,0,0,.55); border:1px solid var(--gold); outline:1px solid var(--gold-dim); outline-offset:-6px;
+         color:#f3e5ab; font:12px/1.5 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+  dialog { background:var(--panel); color:var(--cream); border:3px double var(--gold); padding:22px 24px; width:min(540px, 92vw); }
+  dialog::backdrop { background:rgba(5,5,8,.75); backdrop-filter:blur(2px); }
+  dialog h3 { color:var(--gold); font-weight:400; letter-spacing:.2em; text-transform:uppercase; text-align:center; }
+  dialog label { display:block; margin:12px 0 4px; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
+  dialog input, dialog select { width:100%; padding:7px 9px; font:inherit; border:1px solid var(--gold-dim); border-radius:0; background:var(--ink); color:var(--cream); }
+  dialog input:focus, dialog select:focus { outline:none; border-color:var(--gold); box-shadow:0 0 10px rgba(212,175,55,.25); }
+  .row { display:flex; gap:8px; justify-content:flex-end; margin-top:18px; }
+  /* section heading flanked by gold rules */
+  .sect { display:flex; align-items:center; gap:10px; margin:22px 0 12px; font-size:12px; font-weight:400; letter-spacing:.22em; text-transform:uppercase; color:var(--gold); }
+  .sect::before, .sect::after { content:''; flex:1; height:0; border-top:3px double var(--gold-dim); }
   .proc.ext { cursor:default; }
-  .empty { color:var(--muted); padding:20px; text-align:center; }
+  .empty { color:var(--muted); padding:22px; text-align:center; letter-spacing:.06em; }
+  #overlay { position:fixed; inset:0; display:grid; place-items:center; background:rgba(5,5,8,.85); color:var(--gold); font-size:18px; letter-spacing:.3em; text-transform:uppercase; }
+  #overlay[hidden] { display:none; }
 </style>
 </head>
 <body>
@@ -47,7 +69,8 @@
   <div id="list">
     <div id="self"></div>
     <div id="managed"></div>
-    <h3 class="sect">Other node processes <button onclick="refreshExt()">Refresh</button></h3>
+    <h3 class="sect">Other node processes</h3>
+    <div class="btns" style="margin:-4px 0 12px; justify-content:center"><button onclick="refreshExt()">Refresh</button></div>
     <div id="ext"><div class="empty">Loading…</div></div>
   </div>
   <div id="logpane">
@@ -75,11 +98,12 @@
     <div class="row"><button type="button" onclick="dlg.close()">Cancel</button><button class="primary">Save</button></div>
   </form>
 </dialog>
+<div id="overlay" hidden>◆ Restarting ◆</div>
 
 <script>
 const f = id => document.getElementById(id);
 const dlg = f('dlg');
-let procs = [], ext = [], self = null, sel = null, editing = null, adopting = null;
+let procs = [], ext = [], self = null, sel = sessionStorage.sel || null, editing = null, adopting = null; // sel survives a manager restart's reload
 
 const api = (url, body) => fetch(url, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined).then(r => r.json());
 const act = (id, action, body = {}) => api(`/api/procs/${id}/${action}`, body).then(refresh);
@@ -110,12 +134,25 @@ function render() {
 
 function renderSelf() {
   f('self').innerHTML = !self ? '' : `
-    <div class="proc ext">
+    <div class="proc ext self">
       <div class="name"><span class="dot on"></span>lazy npm manager (this app)</div>
       <div class="meta">running · pid ${self.pid} · up ${uptime(self.startedAt)}</div>
       <div class="meta">list saved in ${esc(self.store)}</div>
-      <div class="btns"><button onclick="shutdownManager()">Shut down manager</button></div>
+      <div class="btns"><button onclick="restartManager()">Restart manager</button><button onclick="shutdownManager()">Shut down manager</button></div>
     </div>`;
+}
+
+async function restartManager() {
+  if (!confirm('Restart the manager? Running processes are stopped and started again. The new copy runs in the background (no terminal window); stop it with "Shut down manager".')) return;
+  const oldPid = self.pid;
+  f('overlay').hidden = false;
+  await api('/api/restart', {}).catch(() => {});
+  for (let i = 0; i < 80; i++) {
+    const s = await api('/api/self').catch(() => null);
+    if (s && s.pid !== oldPid) return location.reload();
+    await new Promise(r => setTimeout(r, 250));
+  }
+  f('overlay').textContent = 'Restart failed. Run npm start to open it again.';
 }
 
 async function shutdownManager() {
@@ -136,7 +173,7 @@ async function refresh() {
   if (f('follow').checked) log.scrollTop = log.scrollHeight;
 }
 
-function select(id) { sel = id; refresh(); }
+function select(id) { sel = sessionStorage.sel = id; refresh(); }
 function rename(id) {
   const p = procs.find(p => p.id === id);
   const name = prompt('Nickname', p.nickname);
