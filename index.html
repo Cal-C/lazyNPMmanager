@@ -5,56 +5,58 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>lazy npm manager</title>
 <style>
-  /* Art deco: ink black, gold leaf, champagne text, emerald/ruby status. */
-  :root { color-scheme: dark; --ink:#0d0e12; --panel:#15171e; --gold:#d4af37; --gold-dim:rgba(212,175,55,.35); --cream:#efe6d2; --muted:#a39878; --ok:#3fae8c; --bad:#d0556a;
+  /* Art deco in black and white. Status is shown by diamond shape/fill plus text, not color. */
+  :root { color-scheme: dark; --ink:#0b0b0b; --panel:#151515; --line:#f2f2f2; --line-dim:rgba(255,255,255,.3); --text:#ececec; --muted:#9a9a9a;
           --deco:'Century Gothic','Futura','Avenir Next','Josefin Sans','Trebuchet MS',sans-serif; }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.45 var(--deco); color:var(--cream); background:var(--ink);
+  input[type=checkbox] { accent-color:var(--line); }
+  body { margin:0; font:14px/1.45 var(--deco); color:var(--text); background:var(--ink);
          /* fan-scale pattern */
-         background-image: radial-gradient(circle at 50% 100%, transparent 54%, rgba(212,175,55,.07) 56%, transparent 58%, transparent 70%, rgba(212,175,55,.05) 72%, transparent 74%);
+         background-image: radial-gradient(circle at 50% 100%, transparent 54%, rgba(255,255,255,.07) 56%, transparent 58%, transparent 70%, rgba(255,255,255,.05) 72%, transparent 74%);
          background-size:48px 24px; }
-  header { position:relative; padding:18px 24px; display:flex; gap:10px; align-items:center; border-bottom:4px double var(--gold); overflow:hidden;
-           background: repeating-conic-gradient(from -90deg at 50% 130%, rgba(212,175,55,.13) 0 4deg, transparent 4deg 10deg), var(--ink); }
-  header h1 { flex:1; margin:0; font-size:22px; font-weight:400; letter-spacing:.32em; text-transform:uppercase; color:var(--gold); text-shadow:0 0 18px rgba(212,175,55,.35); }
+  header { position:relative; padding:18px 24px; display:flex; gap:10px; align-items:center; border-bottom:4px double var(--line); overflow:hidden;
+           background: repeating-conic-gradient(from -90deg at 50% 130%, rgba(255,255,255,.13) 0 4deg, transparent 4deg 10deg), var(--ink); }
+  header h1 { flex:1; margin:0; font-size:22px; font-weight:400; letter-spacing:.32em; text-transform:uppercase; color:var(--line); text-shadow:0 0 18px rgba(255,255,255,.35); }
   header h1::before, header h1::after { content:'◆'; font-size:11px; vertical-align:middle; margin:0 .9em; opacity:.8; }
   main { display:grid; grid-template-columns:minmax(330px, 440px) 1fr; height:calc(100vh - 70px); }
-  #list { overflow:auto; padding:14px; border-right:4px double var(--gold-dim); }
-  .proc { position:relative; background:linear-gradient(180deg, #1a1c24, var(--panel)); border:1px solid var(--gold); outline:1px solid var(--gold-dim); outline-offset:-6px;
+  #list { overflow:auto; padding:14px; border-right:4px double var(--line-dim); }
+  .proc { position:relative; background:linear-gradient(180deg, #1b1b1b, var(--panel)); border:1px solid var(--line); outline:1px solid var(--line-dim); outline-offset:-6px;
           padding:14px 16px; margin-bottom:12px; cursor:pointer; transition:box-shadow .2s; }
-  .proc::before, .proc::after { content:''; position:absolute; top:-5px; width:9px; height:9px; background:var(--gold); transform:rotate(45deg); }
+  .proc::before, .proc::after { content:''; position:absolute; top:-5px; width:9px; height:9px; background:var(--line); transform:rotate(45deg); }
   .proc::before { left:-5px; } .proc::after { right:-5px; }
-  .proc:hover { box-shadow:0 0 0 1px var(--gold-dim), 0 6px 24px rgba(0,0,0,.5); }
-  .proc.sel { box-shadow:0 0 0 2px var(--gold), 0 0 26px rgba(212,175,55,.3); }
+  .proc:hover { box-shadow:0 0 0 1px var(--line-dim), 0 6px 24px rgba(0,0,0,.5); }
+  .proc.sel { box-shadow:0 0 0 2px var(--line), 0 0 26px rgba(255,255,255,.3); }
   .proc.self { border-style:double; border-width:3px; }
-  .proc .name { font-size:15px; letter-spacing:.08em; display:flex; align-items:center; gap:10px; color:var(--cream); }
+  .proc .name { font-size:15px; letter-spacing:.08em; display:flex; align-items:center; gap:10px; color:var(--text); }
   .proc .meta { color:var(--muted); font-size:12px; word-break:break-all; margin-top:2px; }
-  .dot { width:9px; height:9px; transform:rotate(45deg); background:#555; flex:none; } /* diamond */
-  .dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); } .dot.err { background:var(--bad); box-shadow:0 0 8px var(--bad); }
+  .dot { width:9px; height:9px; transform:rotate(45deg); border:1px solid var(--muted); flex:none; } /* diamond: hollow = stopped */
+  .dot.on { background:var(--line); border-color:var(--line); box-shadow:0 0 8px rgba(255,255,255,.7); } /* filled + glow = running */
+  .dot.err { border-color:var(--line); background:repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); } /* striped = crashed */
   .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
-  button { font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:5px 12px; border:1px solid var(--gold); border-radius:0;
-           background:transparent; color:var(--gold); cursor:pointer; transition:background .15s, color .15s; }
-  button:hover, button:focus-visible { background:var(--gold); color:var(--ink); outline:none; }
-  button.primary { background:var(--gold); color:var(--ink); }
-  button.primary:hover { background:#f0cd5a; }
+  button { font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:5px 12px; border:1px solid var(--line); border-radius:0;
+           background:transparent; color:var(--line); cursor:pointer; transition:background .15s, color .15s; }
+  button:hover, button:focus-visible { background:var(--line); color:var(--ink); outline:none; }
+  button.primary { background:var(--line); color:var(--ink); }
+  button.primary:hover { background:#bdbdbd; }
   #logpane { display:flex; flex-direction:column; min-width:0; padding:14px; }
   #logbar { padding:0 4px 10px; display:flex; gap:10px; align-items:center; }
-  #logbar span { flex:1; font-size:15px; letter-spacing:.18em; text-transform:uppercase; color:var(--gold); }
+  #logbar span { flex:1; font-size:15px; letter-spacing:.18em; text-transform:uppercase; color:var(--line); }
   #logbar label { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
-  #log { flex:1; margin:0; padding:16px; overflow:auto; background:rgba(0,0,0,.55); border:1px solid var(--gold); outline:1px solid var(--gold-dim); outline-offset:-6px;
-         color:#f3e5ab; font:12px/1.5 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
-  dialog { background:var(--panel); color:var(--cream); border:3px double var(--gold); padding:22px 24px; width:min(540px, 92vw); }
+  #log { flex:1; margin:0; padding:16px; overflow:auto; background:rgba(0,0,0,.55); border:1px solid var(--line); outline:1px solid var(--line-dim); outline-offset:-6px;
+         color:#e8e8e8; font:12px/1.5 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+  dialog { background:var(--panel); color:var(--text); border:3px double var(--line); padding:22px 24px; width:min(540px, 92vw); }
   dialog::backdrop { background:rgba(5,5,8,.75); backdrop-filter:blur(2px); }
-  dialog h3 { color:var(--gold); font-weight:400; letter-spacing:.2em; text-transform:uppercase; text-align:center; }
+  dialog h3 { color:var(--line); font-weight:400; letter-spacing:.2em; text-transform:uppercase; text-align:center; }
   dialog label { display:block; margin:12px 0 4px; font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
-  dialog input, dialog select { width:100%; padding:7px 9px; font:inherit; border:1px solid var(--gold-dim); border-radius:0; background:var(--ink); color:var(--cream); }
-  dialog input:focus, dialog select:focus { outline:none; border-color:var(--gold); box-shadow:0 0 10px rgba(212,175,55,.25); }
+  dialog input, dialog select { width:100%; padding:7px 9px; font:inherit; border:1px solid var(--line-dim); border-radius:0; background:var(--ink); color:var(--text); }
+  dialog input:focus, dialog select:focus { outline:none; border-color:var(--line); box-shadow:0 0 10px rgba(255,255,255,.25); }
   .row { display:flex; gap:8px; justify-content:flex-end; margin-top:18px; }
-  /* section heading flanked by gold rules */
-  .sect { display:flex; align-items:center; gap:10px; margin:22px 0 12px; font-size:12px; font-weight:400; letter-spacing:.22em; text-transform:uppercase; color:var(--gold); }
-  .sect::before, .sect::after { content:''; flex:1; height:0; border-top:3px double var(--gold-dim); }
+  /* section heading flanked by double rules */
+  .sect { display:flex; align-items:center; gap:10px; margin:22px 0 12px; font-size:12px; font-weight:400; letter-spacing:.22em; text-transform:uppercase; color:var(--line); }
+  .sect::before, .sect::after { content:''; flex:1; height:0; border-top:3px double var(--line-dim); }
   .proc.ext { cursor:default; }
   .empty { color:var(--muted); padding:22px; text-align:center; letter-spacing:.06em; }
-  #overlay { position:fixed; inset:0; display:grid; place-items:center; background:rgba(5,5,8,.85); color:var(--gold); font-size:18px; letter-spacing:.3em; text-transform:uppercase; }
+  #overlay { position:fixed; inset:0; display:grid; place-items:center; background:rgba(5,5,8,.85); color:var(--line); font-size:18px; letter-spacing:.3em; text-transform:uppercase; }
   #overlay[hidden] { display:none; }
 </style>
 </head>
