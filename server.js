@@ -8,10 +8,10 @@ const { spawn, exec } = require('child_process');
 
 const STORE = process.env.LAZYNPM_STORE || path.join(os.homedir(), '.lazynpm.json');
 const MAX_LOG = 500;
-const procs = new Map(); // id -> { id, nickname, cwd, command, autostart, child, log[], startedAt, exitCode }
+const procs = new Map(); // id -> { id, nickname, cwd, command, autostart, autorestart, child, log[], startedAt, exitCode, starts, crashes, url, portBusy }
 
 function save() {
-  const data = [...procs.values()].map(({ id, nickname, cwd, command, autostart }) => ({ id, nickname, cwd, command, autostart }));
+  const data = [...procs.values()].map(({ id, nickname, cwd, command, autostart, autorestart }) => ({ id, nickname, cwd, command, autostart, autorestart }));
   fs.writeFileSync(STORE, JSON.stringify(data, null, 2));
 }
 
@@ -25,31 +25,77 @@ function load() {
 }
 
 function pushLog(p, text) {
-  for (const line of text.toString().split(/\r?\n/)) if (line) p.log.push(line);
+  for (const line of text.toString().split(/\r?\n/)) {
+    if (!line) continue;
+    p.log.push(line);
+    // shortcut: a URL or error split across two output chunks is missed; fine for dev servers, which print whole lines.
+    const plain = line.replace(/\x1b\[[\d;]*m/g, '');
+    const url = !p.url && plain.match(/https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+[^\s'"]*/);
+    if (url) p.url = url[0].replace('0.0.0.0', 'localhost');
+    const busy = !p.portBusy && plain.match(/EADDRINUSE.*?:(\d+)|port (\d+) is (?:already )?in use/i);
+    if (busy) notePortBusy(p, +(busy[1] || busy[2]));
+  }
   if (p.log.length > MAX_LOG) p.log.splice(0, p.log.length - MAX_LOG);
 }
 
 function start(p) {
   if (p.child) return;
+  clearTimeout(p.retryTimer); p.retryTimer = null;
   if (!fs.existsSync(p.cwd)) return pushLog(p, `[lazynpm] folder not found: ${p.cwd}`);
   pushLog(p, `[lazynpm] $ ${p.command}`);
-  const child = spawn(p.command, { cwd: p.cwd, shell: true, detached: process.platform !== 'win32', env: { ...process.env, FORCE_COLOR: '0' } });
+  const child = spawn(p.command, { cwd: p.cwd, shell: true, detached: process.platform !== 'win32', env: { ...process.env, FORCE_COLOR: '1' } });
   p.child = child;
   p.startedAt = Date.now();
   p.exitCode = null;
+  p.starts = (p.starts || 0) + 1;
+  p.url = p.portBusy = null;
   child.stdout.on('data', d => pushLog(p, d));
   child.stderr.on('data', d => pushLog(p, d));
   child.on('error', e => pushLog(p, `[lazynpm] ${e.message}`));
   child.on('exit', code => {
     pushLog(p, `[lazynpm] exited with code ${code}`);
     // A user Stop isn't a crash (taskkill makes it exit 1 on Windows), so only record codes from exits on its own.
-    if (p.child === child) { p.child = null; p.exitCode = child.stoppedByUser ? null : code; }
+    if (p.child === child) {
+      p.child = null; p.exitCode = child.stoppedByUser ? null : code;
+      if (p.exitCode) { p.crashes = (p.crashes || 0) + 1; retry(p); }
+    }
   });
+}
+
+// Restart on crash, backing off 1s, 2s, 4s, 8s, 16s; a run that lasted 30s+ resets the count, so only crash loops give up.
+function retry(p) {
+  if (!p.autorestart) return;
+  if (Date.now() - p.startedAt > 30000) p.retries = 0;
+  p.retries = p.retries || 0;
+  if (p.retries >= 5) return pushLog(p, '[lazynpm] crashed 5 times in a row, not restarting again');
+  const delay = 1000 * 2 ** p.retries++;
+  pushLog(p, `[lazynpm] restarting in ${delay / 1000}s`);
+  p.retryTimer = setTimeout(() => start(p), delay);
+}
+
+// pid listening on a TCP port, or 0. port is always a number from a regex, so it's safe in the shell command.
+function portPid(port) {
+  return new Promise(resolve => {
+    if (process.platform !== 'win32') return exec(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t`, (err, out) => resolve(+String(out).trim().split('\n')[0] || 0));
+    exec('netstat -ano', { windowsHide: true }, (err, out) => {
+      const row = String(out || '').split('\n').map(l => l.trim().split(/\s+/))
+        .find(c => c[0] === 'TCP' && c[3] === 'LISTENING' && c[1].endsWith(`:${port}`));
+      resolve(row ? +row[4] : 0);
+    });
+  });
+}
+
+async function notePortBusy(p, port) {
+  p.portBusy = { port };
+  const pid = await portPid(port);
+  const holder = pid && (await listAll()).find(x => x.pid === pid);
+  if (p.portBusy?.port === port) p.portBusy = { port, pid, command: holder ? short(holder.cmd) || holder.name : '' }; // unless restarted meanwhile
 }
 
 // npm spawns children (node, vite, ...) so kill the whole tree, not just the shell.
 function stop(p) {
   return new Promise(resolve => {
+    clearTimeout(p.retryTimer); p.retryTimer = null;
     const child = p.child;
     if (!child) return resolve();
     child.stoppedByUser = true;
@@ -69,7 +115,9 @@ function listAll() {
     exec(cmd, { maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, out) => {
       if (err) return resolve([]);
       if (process.platform === 'win32') {
-        return resolve([].concat(JSON.parse(out || '[]')).map(p => ({ pid: p.ProcessId, ppid: p.ParentProcessId, name: p.Name || '', cmd: p.CommandLine || '' })));
+        // PowerShell wraps long lines, putting raw newlines inside JSON strings where spaces were
+        let list; try { list = JSON.parse((out || '[]').replace(/[\x00-\x1f]+/g, ' ')); } catch { return resolve([]); }
+        return resolve([].concat(list).map(p => ({ pid: p.ProcessId, ppid: p.ParentProcessId, name: p.Name || '', cmd: p.CommandLine || '' })));
       }
       resolve(out.split('\n').map(l => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
         .map(([, pid, ppid, cmd]) => ({ pid: +pid, ppid: +ppid, name: path.basename(cmd.split(' ')[0]), cmd })));
@@ -139,8 +187,9 @@ function killTree(pid) {
 const startedAt = Date.now();
 
 function view(p) {
-  return { id: p.id, nickname: p.nickname, cwd: p.cwd, command: p.command, autostart: !!p.autostart,
-    running: !!p.child, pid: p.child?.pid, startedAt: p.startedAt, exitCode: p.exitCode };
+  return { id: p.id, nickname: p.nickname, cwd: p.cwd, command: p.command, autostart: !!p.autostart, autorestart: !!p.autorestart,
+    running: !!p.child, pid: p.child?.pid, startedAt: p.startedAt, exitCode: p.exitCode, retrying: !!p.retryTimer,
+    restarts: Math.max(0, (p.starts || 0) - 1), crashes: p.crashes || 0, url: p.url, portBusy: p.portBusy };
 }
 
 function readBody(req) {
@@ -196,7 +245,7 @@ async function handle(req, res) {
     const adoptPid = Number(body.adoptPid) || 0;
     if (adoptPid && !(await isExternal(adoptPid))) return send(404, { error: 'not an external node process' });
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const p = { id, nickname: body.nickname || path.basename(body.cwd) + ': ' + body.command, cwd: path.resolve(body.cwd), command: body.command, autostart: !!body.autostart, log: [], child: null };
+    const p = { id, nickname: body.nickname || path.basename(body.cwd) + ': ' + body.command, cwd: path.resolve(body.cwd), command: body.command, autostart: !!body.autostart, autorestart: !!body.autorestart, log: [], child: null };
     procs.set(id, p);
     save();
     // Adopt = stop the outside copy (freeing its port) and run the same command under the manager.
@@ -215,13 +264,20 @@ async function handle(req, res) {
   const p = m && procs.get(m[1]);
   if (!p) return send(404, { error: 'unknown process' });
   switch (m[2]) {
-    case 'start': start(p); break;
+    case 'start': p.retries = 0; start(p); break;
     case 'stop': await stop(p); break;
-    case 'restart': await stop(p); start(p); break;
+    case 'restart': p.retries = 0; await stop(p); start(p); break;
+    case 'freeport': { // kill whatever holds the port this process reported busy, then start it
+      const pid = p.portBusy && await portPid(p.portBusy.port);
+      if (pid === process.pid) return send(400, { error: 'that port is the manager itself' });
+      await stop(p);
+      if (pid) await killTree(pid);
+      p.retries = 0; start(p); break;
+    }
     case 'clear': p.log = []; break;
     case 'update':
       for (const k of ['nickname', 'command', 'cwd']) if (typeof body[k] === 'string' && body[k].trim()) p[k] = body[k].trim();
-      if (typeof body.autostart === 'boolean') p.autostart = body.autostart;
+      for (const k of ['autostart', 'autorestart']) if (typeof body[k] === 'boolean') p[k] = body[k];
       save(); break;
     case 'remove': await stop(p); procs.delete(p.id); save(); return send(200, { ok: true });
     default: return send(404, { error: 'unknown action' });

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>lazy npm manager</title>
 <style>
-  /* Art deco: black-and-white frame; color only where it carries information (status). */
+  /* Art deco: black-and-white frame; color only where it carries information (status, action kind). */
   :root { color-scheme: dark; --ink:#0b0b0b; --panel:#151515; --line:#f2f2f2; --line-dim:rgba(255,255,255,.3); --text:#ececec; --muted:#9a9a9a; --ok:#3fbf7f; --bad:#e5484d;
           --deco:'Century Gothic','Futura','Avenir Next','Josefin Sans','Trebuchet MS',sans-serif; }
   * { box-sizing:border-box; }
@@ -34,17 +34,35 @@
   .ok { color:var(--ok); } .bad { color:var(--bad); }
   .dot.err { background:var(--bad); border-color:var(--bad); box-shadow:0 0 8px var(--bad); } /* red = crashed */
   .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
-  button { font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:5px 12px; border:1px solid var(--line); border-radius:0;
-           background:transparent; color:var(--line); cursor:pointer; transition:background .15s, color .15s; }
-  button:hover, button:focus-visible { background:var(--line); color:var(--ink); outline:none; }
-  button.primary { background:var(--line); color:var(--ink); }
-  button.primary:hover { background:#bdbdbd; }
+  button { --c:var(--line); font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:5px 12px; border:1px solid var(--c); border-radius:0;
+           background:transparent; color:var(--c); cursor:pointer; transition:background .15s, color .15s, filter .15s; }
+  button:hover, button:focus-visible { background:var(--c); color:var(--ink); outline:none; }
+  button.primary { background:var(--c); color:var(--ink); }
+  button.primary:hover { filter:brightness(.8); }
+  /* action icons + colors: one class per action kind (\FE0E keeps glyphs from turning into emoji) */
+  button[class*=i-]::before { display:inline-block; margin-right:.55em; letter-spacing:0; }
+  .i-start   { --c:#5fd38d; } .i-start::before   { content:'\25B6\FE0E'; }
+  .i-stop    { --c:#f0a040; } .i-stop::before    { content:'\25A0'; }
+  .i-restart { --c:#4fb3ff; } .i-restart::before { content:'\21BB'; }
+  .i-refresh { --c:#4fb3ff; } .i-refresh::before { content:'\27F3'; }
+  .i-rename  { --c:#c792ea; } .i-rename::before  { content:'\270E'; }
+  .i-edit    { --c:#e6c84f; } .i-edit::before    { content:'\2699\FE0E'; }
+  .i-add     { --c:#2ed3c6; } .i-add::before     { content:'+'; }
+  .i-open    { --c:#4fb3ff; } .i-open::before    { content:'\2197'; }
+  .i-adopt   { --c:#2ed3c6; } .i-adopt::before   { content:'\2295'; }
+  .i-save    { --c:#2ed3c6; } .i-save::before    { content:'\2713'; }
+  .i-clear   { --c:#ff8fc8; } .i-clear::before   { content:'\232B'; }
+  .i-cancel::before { content:'\21A9\FE0E'; }
+  .i-remove  { --c:#ff6b6b; } .i-remove::before  { content:'\2715'; }
+  .i-kill    { --c:#ff6b6b; } .i-kill::before    { content:'\2620\FE0E'; }
+  .i-power   { --c:#ff6b6b; } .i-power::before   { content:'\23FB'; }
   #logpane { display:flex; flex-direction:column; min-width:0; padding:14px; }
   #logbar { padding:0 4px 10px; display:flex; gap:10px; align-items:center; }
   #logbar span { flex:1; font-size:15px; letter-spacing:.18em; text-transform:uppercase; color:var(--line); }
   #logbar label { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
   #log { flex:1; margin:0; padding:16px; overflow:auto; background:rgba(0,0,0,.55); border:1px solid var(--line); outline:1px solid var(--line-dim); outline-offset:-6px;
          color:#e8e8e8; font:12px/1.5 ui-monospace, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+  #log a { color:inherit; text-decoration:underline; }
   dialog { background:var(--panel); color:var(--text); border:3px double var(--line); padding:22px 24px; width:min(540px, 92vw); }
   dialog::backdrop { background:rgba(5,5,8,.75); backdrop-filter:blur(2px); }
   dialog h3 { color:var(--line); font-weight:400; letter-spacing:.2em; text-transform:uppercase; text-align:center; }
@@ -64,22 +82,22 @@
 <body>
 <header>
   <h1>lazy npm manager</h1>
-  <button onclick="bulk('start')">Start all</button>
-  <button onclick="bulk('stop')">Stop all</button>
-  <button class="primary" onclick="openEdit()">+ Add process</button>
+  <button class="i-start" onclick="bulk('start')">Start all</button>
+  <button class="i-stop" onclick="bulk('stop')">Stop all</button>
+  <button class="primary i-add" onclick="openEdit()">Add process</button>
 </header>
 <main>
   <div id="list">
     <div id="self"></div>
     <div id="managed"></div>
     <h3 class="sect">Other node processes</h3>
-    <div class="btns" style="margin:-4px 0 12px; justify-content:center"><button onclick="refreshExt()">Refresh</button></div>
+    <div class="btns" style="margin:-4px 0 12px; justify-content:center"><button class="i-refresh" onclick="refreshExt()">Refresh</button></div>
     <div id="ext"><div class="empty">Loading…</div></div>
   </div>
   <div id="logpane">
     <div id="logbar"><span id="logtitle">Select a process to see its output</span>
       <label><input type="checkbox" id="follow" checked> follow</label>
-      <button onclick="sel && act(sel, 'clear')">Clear log</button>
+      <button class="i-clear" onclick="sel && act(sel, 'clear')">Clear log</button>
     </div>
     <pre id="log"></pre>
   </div>
@@ -98,7 +116,8 @@
     <label for="f-cmd">Command</label>
     <input id="f-cmd" required placeholder="npm run dev">
     <label><input type="checkbox" id="f-auto" style="width:auto"> Start automatically when the manager launches</label>
-    <div class="row"><button type="button" onclick="dlg.close()">Cancel</button><button class="primary">Save</button></div>
+    <label><input type="checkbox" id="f-autorestart" style="width:auto"> Restart automatically if it crashes</label>
+    <div class="row"><button type="button" class="i-cancel" onclick="dlg.close()">Cancel</button><button class="primary i-save">Save</button></div>
   </form>
 </dialog>
 <div id="overlay" hidden>◆ Restarting ◆</div>
@@ -106,11 +125,57 @@
 <script>
 const f = id => document.getElementById(id);
 const dlg = f('dlg');
-let procs = [], ext = [], self = null, sel = sessionStorage.sel || null, editing = null, adopting = null; // sel survives a manager restart's reload
+let procs = [], ext = [], crashes = {}, self = null, sel = sessionStorage.sel || null, editing = null, adopting = null; // sel survives a manager restart's reload
 
 const api = (url, body) => fetch(url, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined).then(r => r.json());
 const act = (id, action, body = {}) => api(`/api/procs/${id}/${action}`, body).then(refresh);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const URL_RE = /https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:)\]]/g; // trailing punctuation stays out of the link
+// ANSI SGR colors -> spans; other escape codes (cursor moves, clears) are dropped
+const PAL = ['#000','#cd3131','#0dbc79','#e5e510','#2472c8','#bc3fbc','#11a8cd','#e5e5e5','#666','#f14c4c','#23d18b','#f5f543','#3b8eea','#d670d6','#29b8db','#fff'];
+const c256 = n => n < 16 ? PAL[n] : n > 231 ? `rgb(${Array(3).fill((n - 232) * 10 + 8).join()})`
+  : `rgb(${[36, 6, 1].map(d => [0, 95, 135, 175, 215, 255][Math.floor((n - 16) / d) % 6]).join()})`;
+function ansi(text) {
+  let st = {}, out = '';
+  const parts = text.replace(/\x1b\[[\d;?]*[A-Za-ln-z]|\x1b\][^\x07]*\x07|\r(?!\n)/g, '').split(/\x1b\[([\d;]*)m/);
+  // find URLs in the text without color codes, since a color change can fall inside one (vite colors the port)
+  const urls = [...parts.filter((_, i) => i % 2 === 0).join('').matchAll(URL_RE)].map(m => [m.index, m.index + m[0].length, m[0]]);
+  let pos = 0;
+  const link = x => {
+    let html = '', at = 0;
+    for (const [s, e, href] of urls) {
+      const a = Math.max(s - pos, at), b = Math.min(e - pos, x.length);
+      if (a >= b) continue;
+      html += esc(x.slice(at, a)) + `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(x.slice(a, b))}</a>`;
+      at = b;
+    }
+    pos += x.length;
+    return html + esc(x.slice(at));
+  };
+  parts.forEach((x, i) => {
+    if (i % 2 === 0) {
+      if (!x) return;
+      const css = [st.fg && `color:${st.fg}`, st.bg && `background:${st.bg}`, st.b && 'font-weight:bold', st.dim && 'opacity:.6', st.i && 'font-style:italic', st.u && 'text-decoration:underline'].filter(Boolean).join(';');
+      out += css ? `<span style="${css}">${link(x)}</span>` : link(x);
+      return;
+    }
+    const c = (x || '0').split(';').map(Number);
+    for (let k = 0; k < c.length; k++) {
+      const n = c[k];
+      if (n === 0) st = {};
+      else if (n === 1) st.b = 1; else if (n === 2) st.dim = 1; else if (n === 3) st.i = 1; else if (n === 4) st.u = 1;
+      else if (n === 22) st.b = st.dim = 0; else if (n === 23) st.i = 0; else if (n === 24) st.u = 0;
+      else if (n >= 30 && n <= 37) st.fg = PAL[n - 30]; else if (n >= 90 && n <= 97) st.fg = PAL[n - 82]; else if (n === 39) st.fg = 0;
+      else if (n >= 40 && n <= 47) st.bg = PAL[n - 40]; else if (n >= 100 && n <= 107) st.bg = PAL[n - 92]; else if (n === 49) st.bg = 0;
+      else if (n === 38 || n === 48) {
+        const key = n === 38 ? 'fg' : 'bg';
+        if (c[k + 1] === 5) { st[key] = c256(c[k + 2]); k += 2; }
+        else if (c[k + 1] === 2) { st[key] = `rgb(${c[k + 2]},${c[k + 3]},${c[k + 4]})`; k += 4; }
+      }
+    }
+  });
+  return out;
+}
 
 function uptime(t) {
   const s = Math.floor((Date.now() - t) / 1000);
@@ -119,18 +184,21 @@ function uptime(t) {
 
 function render() {
   const list = f('managed');
-  if (!procs.length) { list.innerHTML = '<div class="empty">No processes yet. Click “+ Add process”.</div>'; return; }
+  if (!procs.length) { list.innerHTML = '<div class="empty">No processes yet. Click “Add process”.</div>'; return; }
   list.innerHTML = procs.map(p => `
     <div class="proc ${p.id === sel ? 'sel' : ''}" onclick="select('${p.id}')">
       <div class="name"><span class="dot ${p.running ? 'on' : p.exitCode ? 'err' : ''}"></span>${esc(p.nickname)}</div>
       <div class="meta">${esc(p.command)} — ${esc(p.cwd)}</div>
-      <div class="meta">${p.running ? `<span class="ok">running</span> · pid ${p.pid} · up ${uptime(p.startedAt)}` : p.exitCode ? `<span class="bad">crashed (exit ${p.exitCode})</span>` : p.exitCode === 0 ? 'finished (exit 0)' : 'stopped'}${p.autostart ? ' · autostart' : ''}</div>
+      <div class="meta">${p.running ? `<span class="ok">running</span> · pid ${p.pid} · up ${uptime(p.startedAt)}` : p.exitCode ? `<span class="bad">crashed (exit ${p.exitCode})${p.retrying ? ' · restarting…' : ''}</span>` : p.exitCode === 0 ? 'finished (exit 0)' : 'stopped'}${p.restarts ? ` · ${p.restarts} restart${p.restarts > 1 ? 's' : ''}` : ''}${p.crashes ? ` · <span class="bad">${p.crashes} crash${p.crashes > 1 ? 'es' : ''}</span>` : ''}${p.autostart ? ' · autostart' : ''}${p.autorestart ? ' · autorestart' : ''}</div>
+      ${p.portBusy && !p.running ? `<div class="meta bad">port ${p.portBusy.port} is in use${p.portBusy.pid ? ` by pid ${p.portBusy.pid}${p.portBusy.command ? ` (${esc(p.portBusy.command)})` : ''}` : ''}</div>` : ''}
       <div class="btns" onclick="event.stopPropagation()">
-        ${p.running ? `<button onclick="act('${p.id}','stop')">Stop</button>` : `<button onclick="act('${p.id}','start')">Start</button>`}
-        <button onclick="act('${p.id}','restart')">Restart</button>
-        <button onclick="rename('${p.id}')">Rename</button>
-        <button onclick="openEdit('${p.id}')">Edit</button>
-        <button onclick="if (confirm('Remove “' + ${esc(JSON.stringify(p.nickname))} + '”? It will be stopped.')) act('${p.id}','remove')">Remove</button>
+        ${p.portBusy && !p.running ? `<button class="i-kill" onclick="if (confirm('Kill whatever is using port ${p.portBusy.port}, then start this?')) act('${p.id}','freeport')">Free port &amp; start</button>` : ''}
+        ${p.running && p.url ? `<button class="i-open" onclick="window.open(${esc(JSON.stringify(p.url))}, '_blank', 'noopener')">Open</button>` : ''}
+        ${p.running ? `<button class="i-stop" onclick="act('${p.id}','stop')">Stop</button>` : `<button class="i-start" onclick="act('${p.id}','start')">Start</button>`}
+        <button class="i-restart" onclick="act('${p.id}','restart')">Restart</button>
+        <button class="i-rename" onclick="rename('${p.id}')">Rename</button>
+        <button class="i-edit" onclick="openEdit('${p.id}')">Edit</button>
+        <button class="i-remove" onclick="if (confirm('Remove “' + ${esc(JSON.stringify(p.nickname))} + '”? It will be stopped.')) act('${p.id}','remove')">Remove</button>
       </div>
     </div>`).join('');
 }
@@ -141,7 +209,7 @@ function renderSelf() {
       <div class="name"><span class="dot on"></span>lazy npm manager (this app)</div>
       <div class="meta">running · pid ${self.pid} · up ${uptime(self.startedAt)}</div>
       <div class="meta">list saved in ${esc(self.store)}</div>
-      <div class="btns"><button onclick="restartManager()">Restart manager</button><button onclick="shutdownManager()">Shut down manager</button></div>
+      <div class="btns"><button class="i-restart" onclick="restartManager()">Restart manager</button><button class="i-power" onclick="shutdownManager()">Shut down manager</button></div>
     </div>`;
 }
 
@@ -166,13 +234,18 @@ async function shutdownManager() {
 
 async function refresh() {
   procs = await api('/api/procs');
+  for (const p of procs) {
+    if (p.crashes > (crashes[p.id] ?? p.crashes) && document.hidden && window.Notification?.permission === 'granted')
+      new Notification(`${p.nickname} crashed`, { body: p.autorestart ? 'Restarting it…' : `exit code ${p.exitCode}`, tag: p.id });
+    crashes[p.id] = p.crashes;
+  }
   render();
   renderSelf();
   const p = procs.find(p => p.id === sel);
   if (!p) { sel = null; f('logtitle').textContent = 'Select a process to see its output'; f('log').textContent = ''; return; }
   f('logtitle').textContent = p.nickname;
   const log = f('log'), lines = await api(`/api/procs/${sel}/log`);
-  log.textContent = lines.join('\n');
+  log.innerHTML = ansi(lines.join('\n'));
   if (f('follow').checked) log.scrollTop = log.scrollHeight;
 }
 
@@ -186,7 +259,7 @@ function bulk(action) { Promise.all(procs.map(p => api(`/api/procs/${p.id}/${act
 
 async function loadScripts() {
   const scripts = await api('/api/scripts?cwd=' + encodeURIComponent(f('f-cwd').value));
-  f('f-script').innerHTML = scripts.length ? '<option value="">(pick a script)</option>' + scripts.map(s => `<option>${esc(s)}</option>`).join('') : '<option value="">(no package.json scripts found)</option>';
+  f('f-script').innerHTML = scripts.length ? '<option value="">(pick a script)</option>' + scripts.map(s => `<option value="${esc(s)}">▶︎ ${esc(s)}</option>`).join('') : '<option value="">(no package.json scripts found)</option>';
 }
 
 function openEdit(id, adopt) {
@@ -196,14 +269,14 @@ function openEdit(id, adopt) {
   f('dlgtitle').textContent = adopt ? `Make pid ${adopt.pid} managed` : id ? 'Edit process' : 'Add process';
   f('dlgnote').hidden = !adopt;
   f('dlgnote').textContent = "Its output so far can't be captured, so saving stops it and starts the same command under the manager. Check the folder: it is a guess.";
-  f('f-nick').value = p.nickname || ''; f('f-cwd').value = p.cwd || ''; f('f-cmd').value = p.command || ''; f('f-auto').checked = !!p.autostart;
+  f('f-nick').value = p.nickname || ''; f('f-cwd').value = p.cwd || ''; f('f-cmd').value = p.command || ''; f('f-auto').checked = !!p.autostart; f('f-autorestart').checked = !!p.autorestart;
   loadScripts();
   dlg.showModal();
 }
 
 async function submitEdit(e) {
   e.preventDefault();
-  const body = { nickname: f('f-nick').value.trim(), cwd: f('f-cwd').value.trim(), command: f('f-cmd').value.trim(), autostart: f('f-auto').checked };
+  const body = { nickname: f('f-nick').value.trim(), cwd: f('f-cwd').value.trim(), command: f('f-cmd').value.trim(), autostart: f('f-auto').checked, autorestart: f('f-autorestart').checked };
   if (adopting) body.adoptPid = adopting.pid;
   const r = await api(editing ? `/api/procs/${editing}/update` : '/api/procs', body);
   if (r.error) return alert(r.error);
@@ -221,12 +294,14 @@ async function refreshExt() {
       <div class="meta">${esc(p.command)}</div>
       ${p.children.map(c => `<div class="meta">↳ ${esc(c)}</div>`).join('')}
       <div class="btns">
-        <button onclick="openEdit(null, ext.find(e => e.pid === ${p.pid}))">Make managed</button>
-        <button onclick="if (confirm('Kill pid ${p.pid} and its children?')) api('/api/external/${p.pid}/kill', {}).then(refreshExt)">Kill</button>
+        <button class="i-adopt" onclick="openEdit(null, ext.find(e => e.pid === ${p.pid}))">Make managed</button>
+        <button class="i-kill" onclick="if (confirm('Kill pid ${p.pid} and its children?')) api('/api/external/${p.pid}/kill', {}).then(refreshExt)">Kill</button>
       </div>
     </div>`).join('') : '<div class="empty">No other node processes running.</div>';
 }
 
+// Crash alerts need permission, and browsers only ask after a click.
+document.addEventListener('click', () => window.Notification?.permission === 'default' && Notification.requestPermission(), { once: true });
 api('/api/self').then(s => { self = s; renderSelf(); });
 refresh();
 refreshExt();

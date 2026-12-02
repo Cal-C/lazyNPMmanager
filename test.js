@@ -60,6 +60,25 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   assert.equal((await get('/api/procs')).find(x => x.id === crasher.id).exitCode, 3, 'a real crash keeps its exit code');
   await post(`/api/procs/${crasher.id}/remove`);
 
+  const looper = await post('/api/procs', { cwd: __dirname, command: 'node -e "process.exit(3)"', autorestart: true });
+  await post(`/api/procs/${looper.id}/start`);
+  await sleep(2500);
+  const lv = (await get('/api/procs')).find(x => x.id === looper.id);
+  assert.ok(lv.crashes >= 2 && lv.restarts >= 1, 'autorestart restarts a crashed process');
+  await post(`/api/procs/${looper.id}/remove`);
+
+  // A process that prints its URL, then fails because the port is taken (here: by this test = the manager).
+  const port = server.address().port;
+  const clash = await post('/api/procs', { cwd: __dirname, command: `node -e "console.log('Local: http://0.0.0.0:${port}/'); require('http').createServer().listen(${port}, '127.0.0.1')"` });
+  await post(`/api/procs/${clash.id}/start`);
+  let cv;
+  for (let i = 0; i < 40 && !cv?.portBusy?.pid; i++) { await sleep(250); cv = (await get('/api/procs')).find(x => x.id === clash.id); }
+  assert.equal(cv.url, `http://localhost:${port}/`, 'URL picked up from output');
+  assert.equal(cv.portBusy.port, port, 'busy port detected');
+  assert.equal(cv.portBusy.pid, process.pid, 'port holder found');
+  assert.ok((await post(`/api/procs/${clash.id}/freeport`)).error, 'never kills the manager to free a port');
+  await post(`/api/procs/${clash.id}/remove`);
+
   const evil = await fetch(base + `/api/procs/${p.id}/start`, { method: 'POST', headers: { Origin: 'http://evil.com' } });
   assert.equal(evil.status, 403, 'cross-site requests blocked');
 

@@ -7,6 +7,11 @@ A tiny local GUI for your npm processes. No dependencies — just Node.
 - Give each process a nickname
 - Live output (last 500 lines), with follow + clear
 - Autostart chosen processes when the manager launches
+- Restart on crash (optional, per process), backing off 1s → 16s and giving up after 5 crashes in a row
+- **Open** button for the first `http://localhost:…` URL a process prints
+- When a start fails with "port in use", shows which process holds the port, with **Free port & start**
+- Browser notification when a process crashes while the tab is in the background
+- Uptime, restart count and crash count on each process
 - See every other node/npm process running on your machine (ones the manager didn't start), with what it spawned, and kill it
 - **Make managed**: take over an outside process. It is stopped and the same command restarted under the manager, so you get its output and controls (on Windows you confirm the project folder, since it can only be guessed)
 - The manager lists itself at the top, with **Restart** (picks up code changes and resumes whatever was running; the new copy runs in the background) and **Shut down**
