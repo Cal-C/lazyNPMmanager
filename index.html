@@ -140,10 +140,12 @@ function ansi(text) {
   const parts = text.replace(/\x1b\[[\d;?]*[A-Za-ln-z]|\x1b\][^\x07]*\x07|\r(?!\n)/g, '').split(/\x1b\[([\d;]*)m/);
   // find URLs in the text without color codes, since a color change can fall inside one (vite colors the port)
   const urls = [...parts.filter((_, i) => i % 2 === 0).join('').matchAll(URL_RE)].map(m => [m.index, m.index + m[0].length, m[0]]);
-  let pos = 0;
+  let pos = 0, u = 0;
   const link = x => {
     let html = '', at = 0;
-    for (const [s, e, href] of urls) {
+    while (u < urls.length && urls[u][1] <= pos) u++; // urls are in text order: skip the ones already passed
+    for (let k = u; k < urls.length && urls[k][0] < pos + x.length; k++) {
+      const [s, e, href] = urls[k];
       const a = Math.max(s - pos, at), b = Math.min(e - pos, x.length);
       if (a >= b) continue;
       html += esc(x.slice(at, a)) + `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(x.slice(a, b))}</a>`;
@@ -184,8 +186,7 @@ function uptime(t) {
 
 function render() {
   const list = f('managed');
-  if (!procs.length) { list.innerHTML = '<div class="empty">No processes yet. Click “Add process”.</div>'; return; }
-  list.innerHTML = procs.map(p => `
+  setHtml(list, !procs.length ? '<div class="empty">No processes yet. Click “Add process”.</div>' : procs.map(p => `
     <div class="proc ${p.id === sel ? 'sel' : ''}" onclick="select('${p.id}')">
       <div class="name"><span class="dot ${p.running ? 'on' : p.exitCode ? 'err' : ''}"></span>${esc(p.nickname)}</div>
       <div class="meta">${esc(p.command)} — ${esc(p.cwd)}</div>
@@ -200,18 +201,21 @@ function render() {
         <button class="i-edit" onclick="openEdit('${p.id}')">Edit</button>
         <button class="i-remove" onclick="if (confirm('Remove “' + ${esc(JSON.stringify(p.nickname))} + '”? It will be stopped.')) act('${p.id}','remove')">Remove</button>
       </div>
-    </div>`).join('');
+    </div>`).join(''));
 }
 
 function renderSelf() {
-  f('self').innerHTML = !self ? '' : `
+  setHtml(f('self'), !self ? '' : `
     <div class="proc ext self">
       <div class="name"><span class="dot on"></span>lazy npm manager (this app)</div>
       <div class="meta">running · pid ${self.pid} · up ${uptime(self.startedAt)}</div>
       <div class="meta">list saved in ${esc(self.store)}</div>
       <div class="btns"><button class="i-restart" onclick="restartManager()">Restart manager</button><button class="i-power" onclick="shutdownManager()">Shut down manager</button></div>
-    </div>`;
+    </div>`);
 }
+
+// Rebuilding identical HTML still costs a full parse, style and layout every second: skip it.
+function setHtml(el, html) { if (el._html !== html) el.innerHTML = el._html = html; }
 
 async function restartManager() {
   if (!confirm('Restart the manager? Running processes are stopped and started again. The new copy runs in the background (no terminal window); stop it with "Shut down manager".')) return;
@@ -239,13 +243,19 @@ async function refresh() {
       new Notification(`${p.nickname} crashed`, { body: p.autorestart ? 'Restarting it…' : `exit code ${p.exitCode}`, tag: p.id });
     crashes[p.id] = p.crashes;
   }
+  // A hidden tab only needs the crash check above. Firefox runs every localhost tab on one thread, so redrawing
+  // here would make other localhost tabs (a game dev server) drop frames.
+  if (document.hidden) return;
   render();
   renderSelf();
   const p = procs.find(p => p.id === sel);
-  if (!p) { sel = null; f('logtitle').textContent = 'Select a process to see its output'; f('log').textContent = ''; return; }
+  const log = f('log');
+  if (!p) { sel = null; f('logtitle').textContent = 'Select a process to see its output'; log.textContent = log._text = ''; return; }
   f('logtitle').textContent = p.nickname;
-  const log = f('log'), lines = await api(`/api/procs/${sel}/log`);
-  log.innerHTML = ansi(lines.join('\n'));
+  const text = (await api(`/api/procs/${sel}/log`)).join('\n');
+  if (log._text === text) return; // unchanged: skip the parse and the relayout
+  log._text = text;
+  log.innerHTML = ansi(text);
   if (f('follow').checked) log.scrollTop = log.scrollHeight;
 }
 
@@ -306,7 +316,8 @@ api('/api/self').then(s => { self = s; renderSelf(); });
 refresh();
 refreshExt();
 setInterval(refresh, 1000);
-setInterval(refreshExt, 5000); // slower: listing all OS processes takes ~1s on Windows
+setInterval(() => document.hidden || refreshExt(), 5000); // slower: listing all OS processes takes ~1s on Windows
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); refreshExt(); } });
 </script>
 </body>
 </html>
