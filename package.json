@@ -4,7 +4,7 @@
   "description": "Zero-dependency local GUI to start, stop, restart and nickname your npm processes",
   "main": "server.js",
   "bin": { "lazy-npm-manager": "server.js" },
-  "files": ["server.js", "index.html"],
+  "files": ["server.js", "index.html", "icon.ico"],
   "scripts": {
     "start": "node server.js",
     "test": "node test.js"

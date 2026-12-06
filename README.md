@@ -26,6 +26,8 @@ cd lazyNPMmanager
 npm start
 ```
 
+On Windows, `powershell -File shortcut.ps1` puts a **lazy npm manager** shortcut (sleepy guy icon) on your Desktop: double-click to launch, or to reopen the page if it's already running.
+
 It opens http://localhost:4949. Use `PORT=5000` to change the port and `--no-open` to skip opening the browser.
 Your process list is saved to `~/.lazynpm.json`. Ctrl+C stops the manager and everything it started.
 

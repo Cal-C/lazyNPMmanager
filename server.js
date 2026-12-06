@@ -43,7 +43,7 @@ function start(p) {
   clearTimeout(p.retryTimer); p.retryTimer = null;
   if (!fs.existsSync(p.cwd)) return pushLog(p, `[lazynpm] folder not found: ${p.cwd}`);
   pushLog(p, `[lazynpm] $ ${p.command}`);
-  const child = spawn(p.command, { cwd: p.cwd, shell: true, detached: process.platform !== 'win32', env: { ...process.env, FORCE_COLOR: '1' } });
+  const child = spawn(p.command, { cwd: p.cwd, shell: true, detached: process.platform !== 'win32', windowsHide: true, env: { ...process.env, FORCE_COLOR: '1' } });
   p.child = child;
   p.startedAt = Date.now();
   p.exitCode = null;
@@ -100,7 +100,7 @@ function stop(p) {
     if (!child) return resolve();
     child.stoppedByUser = true;
     child.once('exit', () => resolve());
-    if (process.platform === 'win32') exec(`taskkill /pid ${child.pid} /T /F`);
+    if (process.platform === 'win32') exec(`taskkill /pid ${child.pid} /T /F`, { windowsHide: true });
     else try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }
     setTimeout(resolve, 5000); // don't hang the UI if the tree refuses to die
   });
@@ -174,7 +174,7 @@ async function external() {
 
 function killTree(pid) {
   return new Promise(resolve => {
-    if (process.platform === 'win32') return exec(`taskkill /pid ${pid} /T /F`, () => resolve());
+    if (process.platform === 'win32') return exec(`taskkill /pid ${pid} /T /F`, { windowsHide: true }, () => resolve());
     try { process.kill(pid, 'SIGTERM'); } catch { return resolve(); }
     const t0 = Date.now();
     const poll = setInterval(() => {
@@ -207,6 +207,10 @@ async function handle(req, res) {
   if (req.method === 'GET' && url.pathname === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html' });
     return fs.createReadStream(path.join(__dirname, 'index.html')).pipe(res);
+  }
+  if (req.method === 'GET' && url.pathname === '/favicon.ico') {
+    res.writeHead(200, { 'Content-Type': 'image/x-icon' });
+    return fs.createReadStream(path.join(__dirname, 'icon.ico')).pipe(res);
   }
   if (req.method === 'GET' && url.pathname === '/api/procs') return send(200, [...procs.values()].map(view));
 
@@ -296,6 +300,8 @@ async function shutdown() {
 
 let mainServer = null;
 
+const openBrowser = url => exec(process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open ${url}` : `xdg-open ${url}`, { windowsHide: true });
+
 // Restart = launch a fresh copy (so code changes are picked up) that resumes what was running, then exit.
 // The new copy runs in the background, detached from any terminal the old one was started from.
 async function restartSelf() {
@@ -319,17 +325,17 @@ if (require.main === module) {
   let tries = 0;
   // After a restart the old copy may still be releasing the port for a moment.
   mainServer.on('error', e => {
-    if (e.code !== 'EADDRINUSE' || ++tries > 20) throw e;
+    if (e.code !== 'EADDRINUSE') throw e;
+    // Launched again (e.g. double-clicked) while already running: just show the running one.
+    if (!resume.size && !process.argv.includes('--no-open')) { openBrowser(`http://localhost:${port}`); return setTimeout(() => process.exit(0), 1000); }
+    if (++tries > 20) throw e;
     setTimeout(() => mainServer.listen(port, '127.0.0.1'), 250);
   });
   mainServer.listen(port, '127.0.0.1', () => {
     const url = `http://localhost:${port}`;
     console.log(`lazy-npm-manager running at ${url}  (Ctrl+C stops it and all managed processes)`);
     for (const p of procs.values()) if (p.autostart || resume.has(p.id)) start(p);
-    if (!process.argv.includes('--no-open')) {
-      const opener = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open ${url}` : `xdg-open ${url}`;
-      exec(opener);
-    }
+    if (!process.argv.includes('--no-open')) openBrowser(url);
   });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
